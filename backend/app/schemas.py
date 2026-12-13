@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_serializer
 from pydantic.alias_generators import to_camel
 
 Category = Literal["tops", "bottoms", "outerwear", "shoes", "accessories"]
@@ -273,6 +273,14 @@ class PhotoSuggestion(BaseModel):
 
 class PhotoRecognitionResponse(BaseModel):
     suggestion: PhotoSuggestion | None
+    unsupported_kind: Literal["one_piece"] | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        if self.unsupported_kind is None:
+            data.pop("unsupported_kind", None)
+        return data
 
 
 # --- Настройки куратора (админка) ---------------------------------------------

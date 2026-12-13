@@ -17,6 +17,7 @@ import httpx
 
 from app.config import Settings
 from app.schemas import Category, PhotoSuggestion
+from app.services.photo_recognition import UnsupportedPhoto
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +41,9 @@ color — one Russian colour word of the main item, e.g. «Чёрный», «Б�
 material — only «Деним», «Кожа» or «Трикотаж» when the photo makes it obvious; otherwise null.
 Never guess composition, brand or season.
 
+For a dress, jumpsuit or another one-piece garment return {"unsupported_kind":"one_piece"}.
 Return all four fields as null when the photo is not a single garment or accessory: a person in a
-full outfit with several items, a dress or jumpsuit (the app has no slot for it), an animal,
+full outfit with several items, an animal,
 a room, a landscape, a document, a screenshot or anything indistinct."""
 
 
@@ -56,7 +58,7 @@ class PhotoVision:
         self._timeout = httpx.Timeout(timeout_s, connect=min(10.0, timeout_s))
         self._transport = transport
 
-    async def suggest(self, image: Any) -> PhotoSuggestion | None:
+    async def suggest(self, image: Any) -> PhotoSuggestion | UnsupportedPhoto | None:
         try:
             payload = {
                 "model": self.model,
@@ -107,7 +109,7 @@ def _text(value: Any, limit: int) -> str | None:
     return cleaned[:limit] or None
 
 
-def _suggestion(content: Any) -> PhotoSuggestion | None:
+def _suggestion(content: Any) -> PhotoSuggestion | UnsupportedPhoto | None:
     if not isinstance(content, str) or not content.strip():
         return None
     try:
@@ -116,6 +118,8 @@ def _suggestion(content: Any) -> PhotoSuggestion | None:
         return None
     if not isinstance(data, dict):
         return None
+    if data.get("unsupported_kind") == UnsupportedPhoto.ONE_PIECE.value:
+        return UnsupportedPhoto.ONE_PIECE
     category = data.get("category")
     title = _text(data.get("title"), MAX_TITLE)
     # Без типа вещи и категории suggestion не несёт пользы, а смешивать их из разных источников нельзя.

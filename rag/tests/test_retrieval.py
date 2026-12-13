@@ -226,3 +226,15 @@ def test_material_weather_hint_changes_order_without_changing_season(embedder, m
     assert candidates[0].item_id == first
     assert {c.item_id: c.material_weather_score for c in candidates} == {"a-plain": 0, "z-insulated": score}
     assert all(c.score == c.dense_contribution and c.item.season == "unknown" for c in candidates)
+
+
+def test_accessory_queries_match_the_requested_jewelry():
+    from wardrobe_rag.query_attributes import query_conditions, required_type_in_slot
+
+    for phrase, garment in {
+        "колье": "колье", "цепочкой": "цепочка", "браслетом": "браслет",
+        "кольцом": "кольцо", "часами": "часы", "брошью": "брошь", "серьгами": "серьги",
+        "сумкой": "сумка", "шарфом": "шарф", "ремнём": "ремень",
+    }.items():
+        conditions = query_conditions(f"образ с {phrase}")
+        assert [c.value for c in conditions if required_type_in_slot(c, "accessories")] == [garment]

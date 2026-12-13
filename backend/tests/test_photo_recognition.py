@@ -301,3 +301,53 @@ def test_photo_api_replaces_garment_identity_only_with_a_grounded_pair(
 ])
 def test_season_can_only_be_suggested_from_unambiguous_label(lines, season):
     assert parse_label(lines).get("season") == season
+
+
+def test_one_piece_returns_reason_without_suggestion(make_client, rag_engine, monkeypatch):
+    import numpy as np
+    from PIL import Image
+
+    embedder = rag_engine._service.retriever.embedder
+    monkeypatch.setattr(embedder, "encode_images", lambda images: np.ones((len(images), 1)))
+    monkeypatch.setattr(embedder, "encode_visual_text", lambda labels: np.array([
+        [0.35 if "dress, jumpsuit" in label else 0.1] for label in labels
+    ]))
+    photo = BytesIO()
+    Image.new("RGB", (32, 32)).save(photo, format="PNG")
+    response = make_client(engine=rag_engine).post(PATH, headers={"Content-Type": "image/png"}, content=photo.getvalue())
+    assert response.status_code == 200
+    assert response.json() == {"suggestion": None, "unsupported_kind": "one_piece"}
+
+
+def test_photo_search_ranks_sneakers_within_a_50_item_wardrobe(rag_engine, capsule, monkeypatch):
+    import numpy as np
+    from PIL import Image
+
+    from app.storage.app_store import load_wardrobe_file
+
+    root = Path(__file__).resolve().parents[2]
+    items = capsule + load_wardrobe_file(root / "rag/data/wardrobe_capsule_extra.json")
+    assert len(items) == 50
+    rag_engine.sync("owner", items)
+    rag_engine.sync("other", [item.model_copy(update={"id": f"other-{item.id}"}) for item in items[:1]])
+    embedder = rag_engine._service.retriever.embedder
+    query = np.zeros(16)
+    query[0] = 1
+    monkeypatch.setattr(embedder, "encode_images", lambda images: np.array([query for _ in images]))
+    label = "sneakers or trainers"
+
+    def encode_labels(labels):
+        return np.array([query * (0.35 if label in text else 0.1) for text in labels])
+
+    monkeypatch.setattr(embedder, "encode_visual_text", encode_labels)
+    photo = Image.new("RGB", (32, 32))
+    matches = rag_engine.search_similar_photo("owner", photo)
+    assert len(matches) == 5
+    titles = {item.id: item.title.lower() for item in items}
+    assert all(any(word in titles[match["id"]] for word in ("кед", "кроссов")) for match in matches[:2])
+    assert all(-1 <= match["score"] <= 1 for match in matches)
+    assert rag_engine.search_similar_photo("other", photo) == []
+
+    for label in ("an animal", "a room", "screenshot"):
+        rag_engine._photo_recognizer._type_vectors = None
+        assert rag_engine.search_similar_photo("owner", photo) == []
