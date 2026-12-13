@@ -43,28 +43,6 @@ python scripts/kt2_benchmark.py --base-url http://127.0.0.1:8012 --output kt2_da
 
 Раннер сохраняет `summary.json` и `per_query.json` в указанном каталоге. Recall@3 и MRR@3 считаются по 10 обычным вопросам; эвристическая Accuracy — по их ответам, Correct Rejection Rate — по 5 ловушкам. Здесь выбрано `k=3` для выдачи и расчёта MRR; слайд 42 предлагает согласовать глубину заранее. Ошибка модели или соединения не засчитывается как отказ.
 
-**Прогон на наборе другой команды.** Из `backend/` запустите отдельный раннер, не заменяя корпус стенда:
-
-```bash
-python scripts/kt2_guest_run.py \
-  --corpus kt2_data/guest_shukbot/corpus.json \
-  --questions kt2_data/guest_shukbot/questions.json \
-  --output /tmp/lookbook-guest-shukbot --retrieval-only
-```
-
-`--retrieval-only` не вызывает модель: в `run.json` и `run.md` попадёт только выдача BM25.
-Для ответов с источниками уберите флаг и запустите локальную модель КТ‑2. Раннер принимает
-отдельные JSON-файлы с документами и вопросами; эталонные ответы он не читает.
-
-**Задать свой вопрос по ShukBot.** С запущенной локальной Ollama в `backend/`:
-
-```bash
-python -m uvicorn scripts.kt2_guest_ui:app --host 127.0.0.1 --port 8013
-```
-
-Откройте [гостевой стенд](http://127.0.0.1:8013/). Если Ollama работает на другом порту,
-передайте `KT2_LLM_BASE_URL` при запуске. Гостевой стенд не меняет основной `/kt2`.
-
 **Прогоны по капсуле** (`qwen3:4b-instruct-2507-q4_K_M`, тот же корпус, вопросы и `k=3`, 15/15 запросов без ошибок в каждом):
 
 | Вариант | Recall@3 | MRR@3 | Эвристическая Accuracy | Корректные отказы |
