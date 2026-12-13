@@ -1,9 +1,20 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
-import type { ChatMessage, ChatThread, WardrobeItem, OutfitLook } from '../types';
+import { isReplyLanguage, REPLY_LANGUAGE_LABELS } from '../types';
+import type { ChatAction, ChatMessage, ChatThread, WardrobeItem, OutfitLook, ReplyLanguage, StylistStage } from '../types';
 import { OutfitCard } from './OutfitCard';
 import { Send, Menu } from 'lucide-react';
 import { WeatherPicker } from './WeatherPicker';
 import { getChatSuggestions } from '../services/chatSuggestions';
+
+const STAGE_LABELS: Record<StylistStage, string> = {
+  conversation: 'Стилист готовит совет…',
+  retrieval: 'Ищем вещи в вашем гардеробе…',
+  generation: 'Собираем образ…',
+  validation: 'Проверяем образ…',
+};
+
+const OFFER_ACTIONS = ['accept_alternative', 'decline_alternative'] as const;
+const SEARCH_ACTIONS = ['search_wardrobe'] as const;
 
 interface ChatAreaProps {
   chatTitle: string;
@@ -11,7 +22,10 @@ interface ChatAreaProps {
   threads: readonly ChatThread[];
   wardrobe: readonly WardrobeItem[];
   draft?: ChatMessage;
-  onSendMessage: (text: string) => void;
+  replyLanguage?: ReplyLanguage;
+  onReplyLanguageChange: (language: ReplyLanguage | undefined) => void;
+  onChatAction: (action: ChatAction, responseId: string, label: string) => void;
+  onSendMessage: (text: string, context?: { weather?: string }) => void;
   onCreateNewChat: () => void;
   onSelectItem: (item: WardrobeItem) => void;
   onOpenChatListModal?: () => void;
@@ -26,6 +40,9 @@ export const ChatArea = ({
   threads,
   wardrobe,
   draft,
+  replyLanguage,
+  onReplyLanguageChange,
+  onChatAction,
   onSendMessage,
   onSelectItem,
   onOpenChatListModal,
@@ -34,18 +51,25 @@ export const ChatArea = ({
 }: ChatAreaProps) => {
   const [inputText, setInputText] = useState('');
   const weatherPromptRef = useRef('');
+  const weatherContextRef = useRef('');
   const inputRef = useRef<HTMLInputElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
   const isLoading = Boolean(draft);
+  const latest = messages.at(-1);
+  const latestUser = messages.at(-2);
+  const actionableReply = !isLoading && latest?.sender === 'assistant' && !latest.suggestedOutfit &&
+    latestUser?.sender === 'user' ? latest : undefined;
   const suggestions = useMemo(() => getChatSuggestions(threads, messages, wardrobe), [threads, messages, wardrobe]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: draft ? 'instant' : 'smooth' });
+    const list = messagesRef.current;
+    list?.scrollTo({ top: list.scrollHeight, behavior: draft ? 'instant' : 'smooth' });
   }, [messages, draft]);
 
-  const insertWeather = (text: string) => {
+  const insertWeather = (text: string, weather: string) => {
     const previous = weatherPromptRef.current;
     weatherPromptRef.current = text;
+    weatherContextRef.current = weather;
     setInputText((draftText) => {
       const note = previous && draftText.endsWith(previous) ? draftText.slice(0, -previous.length) : draftText;
       return note.trim() ? `${note.trimEnd()} ${text}` : text;
@@ -56,8 +80,11 @@ export const ChatArea = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputText.trim() || isLoading) return;
-    onSendMessage(inputText);
+    // Погода из панели уходит ещё и структурированным полем context.weather, а не только текстом.
+    const weather = weatherContextRef.current.trim();
+    onSendMessage(inputText, weather ? { weather } : undefined);
     weatherPromptRef.current = '';
+    weatherContextRef.current = '';
     setInputText('');
     inputRef.current?.focus({ preventScroll: true });
   };
@@ -65,7 +92,7 @@ export const ChatArea = ({
   return (
     <div className="flex-1 flex flex-col h-full bg-[#F6F4F0] dark:bg-night-canvas overflow-hidden relative">
       {/* Top Header */}
-      <div className="h-14 sm:h-16 border-b border-[#DFD9CF] dark:border-night-divider px-4 sm:px-8 flex items-center justify-between shrink-0 bg-[#F6F4F0]/90 dark:bg-night-canvas/90 backdrop-blur-md z-10">
+      <div className="min-h-14 sm:min-h-16 gap-2 border-b border-[#DFD9CF] dark:border-night-divider px-4 sm:px-8 flex items-center justify-between shrink-0 bg-[#F6F4F0]/90 dark:bg-night-canvas/90 backdrop-blur-md z-10">
         <div className="flex items-center gap-3 min-w-0">
           {onOpenChatListModal && (
             <button
@@ -81,12 +108,28 @@ export const ChatArea = ({
             {chatTitle}
           </h2>
         </div>
+        <label className="flex shrink-0 flex-col items-end gap-0.5 sm:flex-row sm:items-center sm:gap-2 text-[10px] sm:text-xs text-[#6B6359] dark:text-night-muted">
+          <span>Язык ответа</span>
+          <select
+            data-testid="reply-language-select"
+            value={replyLanguage ?? 'auto'}
+            onChange={(e) => onReplyLanguageChange(isReplyLanguage(e.target.value) ? e.target.value : undefined)}
+            className="max-w-full border border-[#DFD9CF] bg-[#FCFAF7] px-2 py-1 text-[11px] text-[#1E1B18] focus-visible:outline focus-visible:outline-offset-1 focus-visible:outline-[#1E1B18] dark:border-night-divider dark:bg-night-field dark:text-night-fg dark:focus-visible:outline-night-accent"
+          >
+            <option value="auto">Авто</option>
+            {Object.entries(REPLY_LANGUAGE_LABELS).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select>
+        </label>
       </div>
 
       {/* Messages Scroll View */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-12 py-6 sm:py-8 space-y-6">
+      <div ref={messagesRef} className="relative min-h-0 flex-1 overflow-y-auto px-4 sm:px-12 py-6 sm:py-8 space-y-6">
         {(draft?.text ? [...messages, draft] : messages).map((message) => {
           const isUser = message.sender === 'user';
+          const actions = actionableReply?.id === message.id
+            ? message.outfitAlternative?.token ? OFFER_ACTIONS
+              : message.canSearchWardrobe && !message.outfitAlternative ? SEARCH_ACTIONS : undefined
+            : undefined;
           return (
             <div
               key={message.id}
@@ -118,10 +161,39 @@ export const ChatArea = ({
                       onToggleSave={onToggleSaveOutfit}
                     />
                   )}
+                  {actions && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {actions.map((action) => {
+                        const shoeOffer = message.outfitAlternative?.slot === 'shoes';
+                        const offerQuery = message.outfitAlternative?.query ?? latestUser?.stylistQuery ?? latestUser?.text ?? '';
+                        const keepsSlides = shoeOffer && /шл[её]п[кп]/i.test(offerQuery);
+                        const label = action === 'search_wardrobe' ? 'Подобрать из моего гардероба'
+                          : action === 'accept_alternative' ? (shoeOffer ? 'Собрать с этой парой' : 'Собрать с этой вещью')
+                          : keepsSlides ? 'Оставить шлёпки' : 'Оставить требования';
+                        return (
+                          <button
+                            key={action}
+                            type="button"
+                            data-chat-action={action}
+                            onClick={() => onChatAction(action, message.id, label)}
+                            className="cursor-pointer border border-[#DFD9CF] bg-[#ECE7DF] px-3 py-1.5 text-left text-[11px] text-[#38332E] transition-colors hover:bg-[#E2DCCF] dark:border-night-divider dark:bg-night-field dark:text-night-secondary dark:hover:bg-night-hover"
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <span className="text-[10px] text-[#8A8175] dark:text-night-muted mt-1.5 px-0.5">
                   {message.timestamp}
+                  {message.diagnostics?.source && (
+                    <span className="ml-2">
+                      {[`источник: ${message.diagnostics.source}`, message.diagnostics.retriever && `поиск: ${message.diagnostics.retriever}`, message.diagnostics.llmModel && `модель: ${message.diagnostics.llmModel}`]
+                        .filter(Boolean).join(' · ')}
+                    </span>
+                  )}
                 </span>
               </div>
             </div>
@@ -129,20 +201,18 @@ export const ChatArea = ({
         })}
 
         {/* Loading Indicator */}
-        {isLoading && !draft?.text && (
-          <div className="flex max-w-3xl mx-auto justify-start">
-            <div role="status" className="bg-[#FCFAF7] dark:bg-night-panel border border-[#DFD9CF] dark:border-night-divider p-3 text-xs text-[#6B6359] dark:text-night-muted flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#1E1B18] dark:bg-night-accent animate-pulse" />
-              <span>Стилист готовит ответ...</span>
+        <div role="status" aria-atomic="true" className={isLoading ? 'flex max-w-3xl mx-auto justify-start' : 'sr-only'}>
+          {isLoading && (
+            <div className="bg-[#FCFAF7] dark:bg-night-panel border border-[#DFD9CF] dark:border-night-divider p-3 text-xs text-[#6B6359] dark:text-night-muted flex items-center gap-2">
+              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#1E1B18] dark:bg-night-accent motion-safe:animate-pulse" />
+              <span>{draft?.loadingStage ? STAGE_LABELS[draft.loadingStage] : 'Стилист готовит ответ…'}</span>
             </div>
-          </div>
-        )}
-
-        <div ref={messagesEndRef} />
+          )}
+        </div>
       </div>
 
       {/* Input area */}
-      <div className="p-4 sm:p-6 border-t border-[#DFD9CF] dark:border-night-divider bg-[#F6F4F0] dark:bg-night-canvas">
+      <div className="shrink-0 p-4 sm:p-6 border-t border-[#DFD9CF] dark:border-night-divider bg-[#F6F4F0] dark:bg-night-canvas">
         <div className="max-w-3xl mx-auto space-y-3">
           {/* Quick Ideas */}
           <WeatherPicker disabled={isLoading} onUse={insertWeather}>
@@ -166,6 +236,7 @@ export const ChatArea = ({
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
+              maxLength={2000}
               placeholder="Спросите стилиста (например: «С чем носить тренч?»)..."
               className="w-full bg-[#FCFAF7] dark:bg-night-field border border-[#DFD9CF] dark:border-night-outline focus:border-[#1E1B18] dark:focus:border-night-accent px-4 py-3 pr-12 text-xs sm:text-sm text-[#1E1B18] dark:text-night-fg placeholder-[#8A8175] dark:placeholder-night-muted focus:outline-none transition-colors"
             />

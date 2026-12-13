@@ -76,6 +76,8 @@ class RetrievalRequest(Contract):
     exclude_colors: list[str] = Field(default_factory=list)
     exclude_materials: list[str] = Field(default_factory=list)
     require_outerwear: bool | None = None
+    # Internal: relax only the accepted anchor slot's positive type requirements.
+    alternative_slot: Category | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
     def query_is_supported(self) -> RetrievalRequest:
@@ -85,6 +87,8 @@ class RetrievalRequest(Contract):
             raise ValueError(f"{self.mode} requires a non-empty text query")
         if self.anchor_item_id in self.exclude_item_ids:
             raise ValueError("anchor_item_id cannot also be excluded")
+        if self.alternative_slot is not None and self.anchor_item_id is None:
+            raise ValueError("alternative_slot requires anchor_item_id")
         return self
 
 
@@ -166,6 +170,7 @@ class RetrievalResult(Contract):
     wardrobe_revision: str
     model_fingerprint: str
     score_method: str = "weighted_rrf"
+    alternative_slot: Category | None = Field(default=None, exclude=True)
 
 
 class SlotSearchResult(Contract):

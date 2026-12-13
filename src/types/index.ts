@@ -151,28 +151,63 @@ export interface OutfitLook {
   confidenceTips: string[];
 }
 
+export const REPLY_LANGUAGE_LABELS = {
+  ru: 'Русский', en: 'English', de: 'Deutsch', fr: 'Français', es: 'Español', it: 'Italiano',
+} as const;
+export type ReplyLanguage = keyof typeof REPLY_LANGUAGE_LABELS;
+
+export function isReplyLanguage(value: unknown): value is ReplyLanguage {
+  return typeof value === 'string' && Object.hasOwn(REPLY_LANGUAGE_LABELS, value);
+}
+
+export type ChatAction = 'search_wardrobe' | 'accept_alternative' | 'decline_alternative';
+export type StylistStage = 'retrieval' | 'conversation' | 'generation' | 'validation';
+
+export interface OutfitAlternative {
+  itemId: string;
+  slot: ClothingCategory;
+  context?: { occasion?: string; weather?: string; vibe?: string };
+  query?: string; // Exact query bound to this offer, when different from the visible turn.
+  token?: string; // Opaque server signature, returned unchanged in chat history.
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'assistant';
   timestamp: string;
   text: string;
+  stylistQuery?: string; // The query sent to the server when the bubble is a button label.
+  chatAction?: ChatAction;
+  offerToken?: string;
   suggestedOutfit?: OutfitLook;
+  editedOutfit?: boolean;
   referencedItemIds?: string[];
+  outfitAlternative?: OutfitAlternative;
+  canSearchWardrobe?: boolean;
+  /** Кто собрал ответ и каким поиском — приходит из `source` и `meta` бэкенда. */
+  diagnostics?: { source?: string; retriever?: string; llmModel?: string };
+  loadingStage?: StylistStage; // Only set on in-flight drafts.
   isThinking?: boolean;
 }
 
 export interface StylistHistoryMessage {
   sender: ChatMessage['sender'];
   text: string;
+  chatAction?: ChatAction;
+  offerToken?: string;
   hasOutfit?: boolean;
+  // Context hint for consecutive cards; itemIds still identify the outfit.
+  editedOutfit?: boolean;
   // ID вещей карточки этого ответа — нужны серверу для точечной правки образа
   itemIds?: string[];
+  outfitAlternative?: OutfitAlternative;
 }
 
 export interface ChatThread {
   id: string;
   title: string;
   autoTitlePending?: boolean;
+  replyLanguage?: ReplyLanguage;
   createdAt: string;
   updatedAt: string;
   messages: ChatMessage[];

@@ -17,7 +17,8 @@ type WeatherState =
 
 interface WeatherPickerProps {
   disabled: boolean;
-  onUse: (text: string) => void;
+  /** `text` — фраза для поля ввода, `weather` — только факты о погоде для `context.weather` запроса. */
+  onUse: (text: string, weather: string) => void;
   children: ReactNode;
 }
 
@@ -119,7 +120,8 @@ export function WeatherPicker({ disabled, onUse, children }: WeatherPickerProps)
           {state.kind === 'weather' && (
             <button type="button" disabled={disabled} className={`${BUTTON} bg-[#EFECE6] dark:bg-night-hover`} onClick={() => {
               const where = state.place ? ` (${state.place.name})` : '';
-              onUse(`Подбери образ на текущую погоду${where}: ${weatherSummary(state.weather)}.`);
+              const summary = weatherSummary(state.weather);
+              onUse(`Подбери образ на текущую погоду${where}: ${summary}.`, `${state.place ? `${state.place.name}: ` : ''}${summary}`);
               close();
             }}>
               Вставить в сообщение

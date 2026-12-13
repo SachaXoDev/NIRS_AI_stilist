@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_PERSONA_PROMPT = (
     "Ты — ведущий стилист бренда 12 STOREEZ. Подбираешь образы только из вещей гардероба "
     "клиента, которые переданы в контексте. Соблюдаешь правила колористики, многослойности "
-    "(smart layering) и эстетики спокойного минимализма. Отвечаешь по-русски, лаконично и по делу."
+    "(smart layering) и эстетики спокойного минимализма. Отвечаешь лаконично и по делу."
 )
 
 
@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
+    llm_conversation_model: str = ""  # Optional override for free-form chat, not outfit selection.
+    llm_intent_routing: bool = False  # Let a capable conversation model clarify and resolve edits.
     llm_temperature: float = Field(default=0.6, ge=0.0, le=2.0)
     llm_timeout_s: float = Field(default=30.0, gt=0)
     llm_max_repairs: int = Field(default=1, ge=0, le=3)
@@ -37,6 +39,21 @@ class Settings(BaseSettings):
     # Опциональные поля, которые добавляются в тело запроса к LLM как есть (JSON-объект).
     # Нужны, например, чтобы выключить «размышления» у reasoning-моделей конкретного провайдера.
     llm_extra_body: str = ""
+
+    # Запасная модель на случай сбоя основной (обрыв связи, таймаут, HTTP-ошибка): чат не падает,
+    # а переключается на неё. Пусто — запасной модели нет.
+    llm_fallback_base_url: str = ""
+    llm_fallback_api_key: str = ""
+    llm_fallback_model: str = ""
+    llm_fallback_timeout_s: float = Field(default=90.0, gt=0)
+    # json_schema поддерживают не все OpenAI-совместимые серверы; локальной Ollama хватает json_object.
+    llm_fallback_outfit_schema: bool = False
+    llm_fallback_extra_body: str = ""
+
+    # Распознавание вещи по фото: локальный CLIP считает первым, а если он отказался,
+    # фото уходит vision-модели провайдера. Пусто — vision-модель не используется.
+    photo_vision_model: str = ""
+    photo_vision_timeout_s: float = Field(default=30.0, gt=0)
 
     # Поиск (RAG)
     # auto         — wardrobe_rag, если пакет и модели доступны; иначе встроенный BM25 с пометкой

@@ -231,6 +231,17 @@ def query_conditions(query: str, target: Category | None = None) -> tuple[Condit
     return tuple(dict.fromkeys(conditions))
 
 
+def required_type_in_slot(condition: Condition, slot: Category) -> bool:
+    return condition.kind == "type" and condition.slot == slot and not (condition.preferred or condition.exclude)
+
+
+def outfit_conditions(query: str, alternative_slot: Category | None = None) -> tuple[Condition, ...]:
+    conditions = query_conditions(query)
+    if alternative_slot is None:
+        return conditions
+    return tuple(c for c in conditions if not required_type_in_slot(c, alternative_slot))
+
+
 def _color_values(text: str) -> set[str]:
     colors = {value for _, value in _matches(_COLOR, normalize(text))}
     if colors & {"черный", "бордовый"} or re.search(r"\b(?:темно[- ]|navy\b|графит)", normalize(text)):

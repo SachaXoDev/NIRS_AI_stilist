@@ -40,6 +40,7 @@ from app.services.analysis import (
     DEFAULT_OCCASION,
     HOT_MIN_C,
     QueryAnalysis,
+    accepted_outfit_alternative,
     analyze_query,
     is_outfit_revision,
     names_occasion,
@@ -98,6 +99,7 @@ class LastCard:
     root_request: str | None  # запрос, с которого начался этот образ: его повод и погода
     index: int
     followups: tuple[str, ...] = ()
+    previous_item_ids: tuple[str, ...] = ()
 
 
 def find_last_card(history: list[HistoryMessage], *, before: int | None = None) -> LastCard | None:
@@ -119,12 +121,20 @@ def find_last_card(history: list[HistoryMessage], *, before: int | None = None) 
         if message.sender != "user":
             continue
         follow_up = followup_in_dialogue(message.text, history, i)
-        if follow_up is None and not is_outfit_revision(message.text):
-            root = outfit_request_text(message.text, history, before=i)
+        response = history[i + 1]
+        previous = history[i - 1] if i else None
+        # The flag only carries context across consecutive cards with a retained item.
+        edited = (response.sender == "assistant" and response.edited_outfit and previous is not None
+                  and previous.sender == "assistant" and bool(set(previous.item_ids) & set(response.item_ids)))
+        if follow_up is None and not is_outfit_revision(message.text) and not edited:
+            accepted = accepted_outfit_alternative(message.text, history, before=i)
+            root = accepted[0] if accepted else outfit_request_text(message.text, history, before=i)
             break
         if follow_up is None or follow_up.kind not in {"card_question", "compatibility", "restore"}:
             followups.append(message.text)
-    return LastCard(list(dict.fromkeys(history[index].item_ids)), root, index, tuple(reversed(followups)))
+    previous = history[index - 2] if index >= 2 and history[index].edited_outfit else None
+    previous_ids = tuple(previous.item_ids) if previous and previous.sender == "assistant" else ()
+    return LastCard(list(dict.fromkeys(history[index].item_ids)), root, index, tuple(reversed(followups)), previous_ids)
 
 
 def merge_context(
@@ -134,7 +144,8 @@ def merge_context(
     current = analyze_query(request.query, request.context, items)
     prior = analyze_query(card.root_request or "")
     for query in card.followups:
-        prior = _merge_weather(prior, analyze_query(query))
+        weather = _merge_weather(prior, analyze_query(query))
+        prior = replace(prior, temperature_c=weather.temperature_c, weather=weather.weather)
     explicit_occasion = names_occasion(request.query) or bool(request.context and request.context.occasion)
     current = _merge_weather(prior, current)
     return replace(
@@ -298,6 +309,7 @@ class OutfitEditor:
         card: LastCard,
         runtime: RuntimeSettings,
         started: float,
+        *, model_replacement: str | None = None,
     ) -> RecommendResponse:
         timings: dict[str, float] = {}
         warnings: list[str] = []
@@ -320,6 +332,9 @@ class OutfitEditor:
         if follow_up.kind == "compatibility":
             return reply.text(compatibility_answer(base, request.query), source="rules")
         blocked = set(exclude) | _rejected_ids(card, items, request.query)
+        if model_replacement == "":
+            # «Другую пару» не означает вернуть только что снятую вещь. Явная цель может её вернуть.
+            blocked.update(set(card.previous_item_ids) - set(card.item_ids))
         if follow_up.kind == "warmer":
             return await self._warm_up(request, user_id, items, base, blocked, card, runtime, reply)
         if follow_up.kind == "cold_feedback":
@@ -332,7 +347,8 @@ class OutfitEditor:
         slot = follow_up.slot
         if follow_up.kind == "remove":
             return self._remove(base, slot, [item for item in base if item.category == slot], follow_up, reply)
-        return await self._edit_slots(request, user_id, items, base, blocked, follow_up, runtime, reply)
+        return await self._edit_slots(request, user_id, items, base, blocked, follow_up, runtime, reply,
+                                      model_replacement=model_replacement)
 
     async def restore(self, request: RecommendRequest, card: LastCard | None, started: float) -> RecommendResponse:
         previous = find_last_card(request.history, before=card.index) if card else None
@@ -447,6 +463,7 @@ class OutfitEditor:
     async def _edit_slots(
         self, request: RecommendRequest, user_id: str, items: list[WardrobeItem], base: list[WardrobeItem],
         exclude: set[str], follow_up: FollowUp, runtime: RuntimeSettings, reply: "_Reply",
+        *, model_replacement: str | None = None,
     ) -> RecommendResponse:
         assert follow_up.slot is not None
         targets = ((follow_up.slot, follow_up.mention), *follow_up.extra_targets)
@@ -458,7 +475,8 @@ class OutfitEditor:
             # Не подбираем новую вещь к той, которая тоже будет заменена.
             search_base = [item for item in current if item.category not in pending]
             step = replace(follow_up, slot=slot, mention=mention, extra_targets=())
-            found = await self._select_slot(request, user_id, items, search_base, step, runtime, reply, exclude)
+            found = await self._select_slot(request, user_id, items, search_base, step, runtime, reply, exclude,
+                                            model_replacement=model_replacement)
             if isinstance(found, RecommendResponse):
                 return found
             if edits and found.outcome.revision != edits[0].outcome.revision:
@@ -497,10 +515,13 @@ class OutfitEditor:
         runtime: RuntimeSettings,
         reply: "_Reply",
         exclude: set[str],
+        *, model_replacement: str | None = None,
     ) -> _SlotEdit | RecommendResponse:
         slot = follow_up.slot
         assert slot is not None
         in_slot = [item for item in base if item.category == slot]
+        if model_replacement is not None and not in_slot:
+            return reply.text("В текущем образе нет вещи этой категории. Состав не меняю.")
         analysis = reply.analysis
         operation = follow_up.kind
         if follow_up.reject_type and not any(_matches_type(item, follow_up.mention) for item in in_slot):
@@ -535,8 +556,11 @@ class OutfitEditor:
         if analysis.occasion in _DRESSY_OCCASIONS:
             # Пляжные сандалии формально «без каблука», но в офисный или вечерний образ не годятся.
             unsuitable += [item.id for item in items if _is_beach_item(item) and item.id not in unsuitable]
+        # Use the original text for context; the grounded target is an additional search condition.
+        slot_query = f"{request.query}. Замени на {model_replacement}" if model_replacement else None
         outcome = await self._search_slot(
-            request, user_id, base, slot, operation, target, runtime, reply, exclude | set(unsuitable)
+            request, user_id, base, slot, operation, target, runtime, reply, exclude | set(unsuitable),
+            slot_query=slot_query,
         )
 
         if not outcome.candidates:
@@ -553,22 +577,28 @@ class OutfitEditor:
                     "Остальные вещи можно оставить. Есть брюки или джинсы, которых пока нет в гардеробе?",
                     revision=outcome.revision,
                 )
+            if model_replacement:
+                return reply.text(
+                    f"Не нашла подходящую замену по вашему условию «{model_replacement}». "
+                    "Прежний образ оставляю без изменений.", revision=outcome.revision,
+                )
             return reply.text(_no_alternative_text(request.query, operation, slot, target), revision=outcome.revision)
 
         chosen, source, attempts = await self._pick(
-            request.query, analysis, outcome, base, target, operation, runtime, reply
+            slot_query or request.query, analysis, outcome, base, target, operation, runtime, reply
         )
         return _SlotEdit(target, chosen.item, outcome, source, attempts)
 
     async def _search_slot(
         self, request: RecommendRequest, user_id: str, base: list[WardrobeItem], slot: str, operation: str,
         target: WardrobeItem | None, runtime: RuntimeSettings, reply: "_Reply", exclude: set[str],
+        *, slot_query: str | None = None,
     ) -> SlotOutcome:
         analysis = reply.analysis
         base_ids = [item.id for item in base]
         query = SlotQuery(
             user_id=user_id,
-            query=request.query,
+            query=slot_query or request.query,
             slot=slot,
             operation=operation,
             outfit_item_ids=base_ids,

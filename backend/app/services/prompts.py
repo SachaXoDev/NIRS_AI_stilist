@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.rag.base import SLOT_LIMITS, SLOTS, RetrievalOutcome, SelectionCheck, SlotCandidate
-from app.schemas import HistoryMessage, WardrobeItem
+from app.schemas import HistoryMessage, ReplyLanguage, WardrobeItem
 from app.services.analysis import QueryAnalysis
+from app.services.validation import LANGUAGE_NAMES
 
 RULES_PROMPT = f"""
 ПРАВИЛА СБОРКИ ОБРАЗА
@@ -20,7 +21,7 @@ RULES_PROMPT = f"""
 7. materialWeatherScore — мягкая подсказка по составу: положительное значение повышает приоритет в указанную погоду, отрицательное снижает. Это не указание сезона, температуры или влагозащиты.
 
 ФОРМАТ ОТВЕТА
-Верни ровно один JSON-объект без markdown, с ID выбранных вещей. Текст и карточку соберёт сервер.
+Верни один JSON-объект без markdown, с ID выбранных вещей. Карточку соберёт сервер.
 {{"outfit": {{"item_ids": ["ID верха", "ID низа", "ID обуви"]}}}}
 Добавь верхнюю одежду, если она обязательна.
 """.strip()
@@ -53,17 +54,55 @@ REPAIR_PROMPT = (
 )
 
 _HISTORY_LIMIT = 6
+_CONVERSATION_HISTORY_LIMIT = 12
 _HISTORY_CHARS = 500
 
 _CONVERSATION_RULES = (
-    "Веди живой диалог о моде и стиле на русском: отвечай на приветствия, вопросы о сочетаниях, "
-    "цветах, материалах и силуэтах. Учитывай историю, не повторяй приветствие без повода. "
-    "Дай конкретный совет в 2–4 коротких предложениях. Не утверждай, что видел гардероб клиента: "
-    "в этой ветке поиска по гардеробу нет. Если вопрос называет новый повод, отвечай только про "
-    "него: не переноси повод, погоду и вещи из прошлых сообщений. "
-    "На вопросы не по теме мягко предложи вернуться к стилю. "
-    'Верни только JSON: {"text": "твой ответ", "outfit": null}.'
+    "You are a conversational stylist. Answer the newest message; use history only when relevant. "
+    "Be concise: one sentence for a reaction or clarification, up to three for advice. Understand idioms "
+    "by their meaning in the dialogue rather than translating them literally. Skip greetings, repetition "
+    "and follow-up offers in ordinary replies. Never claim to have searched the wardrobe. "
+    'For useful style advice, return {"text":"your reply","can_search_wardrobe":true}. '
+    'For greetings, reactions, clarifications or definitions, use only {"text":"your reply"}. '
+    'A what-goes-with question asks for advice. Give a concrete suggestion without claiming to have searched. '
 )
+_LANGUAGE_ACTION = (
+    'Only when the newest message explicitly requests a supported reply language, return '
+    '{"action":"set_language","language":"de"} (use the requested code). '
+    'Mentioning a language, quoting it, or writing in it is not a request to switch. '
+)
+_SEARCH_ACTION = (
+    'When the user asks to assemble a specific outfit, not merely how to style an item, return '
+    '{"action":"search_wardrobe"} instead of giving generic advice. An occasion or named garment can be enough. '
+    'For example, "Мне бы комплект целиком на пляж из того, что уже висит в шкафу" requests a search. '
+    'Search uses the newest message verbatim. If an essential detail is only implied, ask instead. '
+    'Do not pass arguments or consent to a replacement. '
+)
+_INTENT_RULES = (
+    'Interpret the latest message in context, including typos and casual wording. Ask one focused question '
+    'instead of searching if a useful outfit depends on an unspecified tradition, dress code or event. '
+    'For example, a request for a "еврейский образ" without a specific tradition or occasion needs '
+    'clarification, not a generic outfit. Do not infer clothing preferences or gender from a name. '
+    'If the user seems to correct a previous outfit, never search for a new outfit unless explicitly asked. '
+    'Ask which item to change if the target is unclear or the current outfit is not available. '
+    'Use explicit preferences the user shares; be respectful if a personal detail is unknown. '
+)
+_EDIT_ACTION = (
+    'If the latest message asks to replace one slot of the current outfit, return '
+    '{"action":"replace_slot","slot":"shoes","replacement":"кроссовки"}. '
+    'A correction like "какие туфли, мне нужны кроссовки" is an edit, not styling advice or a new outfit. '
+    'A request like "поменяй кроссы на другие" targets the shoes even if the current pair is called кеды. '
+    'Slots are tops, bottoms, outerwear, shoes, accessories. When the user explicitly names the desired '
+    'replacement, you must include it: copy the full phrase, including attributes, from the newest message. '
+    'Omit replacement for a request for another choice, not when the user names a type. '
+    'Never guess one of several items in a slot or handle a multi-slot request with this action. '
+    'No IDs, other slots, or replacement consent may be supplied. '
+)
+
+_REACTION_EXAMPLES: dict[ReplyLanguage, str] = {
+    "ru": "Поняла.", "en": "Got it.", "de": "Alles klar.",
+    "fr": "D’accord.", "es": "De acuerdo.", "it": "Va bene.",
+}
 
 
 @dataclass
@@ -76,6 +115,7 @@ class PromptContext:
     outcome: RetrievalOutcome
     assembly: SelectionCheck  # детерминированная сборка: основа mock-ответа и фолбэка
     history: list[HistoryMessage] = field(default_factory=list)
+    generate_comment: bool = False
 
     @property
     def temperature_c(self) -> float | None:
@@ -154,30 +194,57 @@ def build_user_prompt(ctx: PromptContext) -> str:
 
 
 def build_messages(ctx: PromptContext, persona_prompt: str) -> list[dict[str, str]]:
-    messages = [{"role": "system", "content": f"{persona_prompt.strip()}\n\n{RULES_PROMPT}"}]
+    comment = (
+        '\nДобавь поле "text": 1–2 живых предложения о том, как выбранные вещи работают вместе '
+        'для этого запроса. Не придумывай свойства и не обещай комфорт без данных.'
+        if ctx.generate_comment else ""
+    )
+    messages = [{"role": "system", "content": f"{persona_prompt.strip()}\n\n{RULES_PROMPT}{comment}"}]
     messages.extend(_history_messages(ctx.history))
     messages.append({"role": "user", "content": build_user_prompt(ctx)})
     return messages
 
 
-def _history_messages(history: list[HistoryMessage]) -> list[dict[str, str]]:
+def _history_messages(history: list[HistoryMessage], limit: int = _HISTORY_LIMIT) -> list[dict[str, str]]:
     return [{"role": message.sender, "content": message.text[:_HISTORY_CHARS]}
-            for message in history[-_HISTORY_LIMIT:]]
+            for message in history[-limit:]]
 
 
 def build_conversation_messages(
-    query: str, history: list[HistoryMessage], persona_prompt: str
+    query: str, history: list[HistoryMessage], persona_prompt: str,
+    *, reply_language: ReplyLanguage | None = None, search_allowed: bool = True,
+    text_only: bool = False,
+    model_intent: bool = False, edit_allowed: bool = False, model_name: str = "",
 ) -> list[dict[str, str]]:
+    language = (
+        f"Current reply language: {LANGUAGE_NAMES[reply_language]} (locked across topics; only the newest "
+        "user message can explicitly request a different setting). Write the entire text field ONLY in "
+        f"{LANGUAGE_NAMES[reply_language]}, even if the user's message and older replies are in another language. "
+        f'Example of a brief acknowledgement in this language: {{"text":"{_REACTION_EXAMPLES[reply_language]}"}}.'
+        if reply_language else "No stored reply language: match the newest message unless it requests a switch."
+    )
+    policy = language
+    if model_intent:
+        policy += f" {_INTENT_RULES}If asked for the configured AI model, report {model_name}."
+    if not text_only:
+        policy += f" {_LANGUAGE_ACTION}Supported languages: {', '.join(LANGUAGE_NAMES)}."
+        if search_allowed:
+            policy += f" {_SEARCH_ACTION}"
+        if edit_allowed:
+            policy += f" {_EDIT_ACTION}"
+    if text_only:
+        policy += ' Return a text reply, not any action.'
+    policy += ' Return one JSON object.'
     return [
-        {"role": "system", "content": f"{persona_prompt.strip()}\n\n{_CONVERSATION_RULES}"},
-        *_history_messages(history),
+        {"role": "system", "content": f"Stylist persona: {persona_prompt.strip()}\n{_CONVERSATION_RULES}\n{policy}"},
+        *_history_messages(history, _CONVERSATION_HISTORY_LIMIT),
         {"role": "user", "content": query},
     ]
 
 
 
-def outfit_response_schema(outcome: RetrievalOutcome) -> dict[str, Any]:
-    """Ollama выбирает ID по слотам; результат всё равно проверяет валидатор RAG."""
+def outfit_response_schema(outcome: RetrievalOutcome, *, include_comment: bool = False) -> dict[str, Any]:
+    """Ограничиваем выбор ID; состав всё равно проверяет валидатор RAG."""
     required, optional = [], []
     for slot in SLOTS:
         ids = [candidate.item.id for candidate in outcome.candidates_by_slot.get(slot, [])]
@@ -203,12 +270,15 @@ def outfit_response_schema(outcome: RetrievalOutcome) -> dict[str, Any]:
         for slots in variants
     ]
     fields = {"item_ids": {"anyOf": arrays} if len(arrays) > 1 else arrays[0]}
+    properties = {
+        "outfit": {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False},
+    }
+    if include_comment:
+        properties["text"] = {"type": "string"}
     return {
         "type": "object",
-        "properties": {
-            "outfit": {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False},
-        },
-        "required": ["outfit"],
+        "properties": properties,
+        "required": list(properties),
         "additionalProperties": False,
     }
 

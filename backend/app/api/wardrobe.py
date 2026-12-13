@@ -66,7 +66,8 @@ def base_capsule() -> list[WardrobeItem]:
 )
 async def recognize_photo(request: Request, label_only: bool = False) -> PhotoRecognitionResponse:
     recognizer = request.app.state.photo_recognizer
-    if recognizer is None and not label_only:
+    vision = request.app.state.photo_vision
+    if recognizer is None and vision is None and not label_only:
         raise HTTPException(status_code=503, detail="Модель распознавания фото недоступна.")
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type not in PHOTO_FORMATS:
@@ -80,6 +81,9 @@ async def recognize_photo(request: Request, label_only: bool = False) -> PhotoRe
         image = await run_in_threadpool(decode_photo, photo, media_type)
         lines = await run_in_threadpool(read_text, image, dense=True) if label_only else await run_in_threadpool(read_text, image)
         suggestion = await run_in_threadpool(recognizer, image) if recognizer is not None and not label_only else None
+        # CLIP отказался — спрашиваем vision-модель; она тоже умеет отказываться.
+        if suggestion is None and vision is not None and not label_only:
+            suggestion = await vision.suggest(image)
     except InvalidPhoto as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (RuntimeError, ValueError) as exc:

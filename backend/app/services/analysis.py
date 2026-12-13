@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 
-from app.schemas import HistoryMessage, RecommendContext, WardrobeItem
+from app.schemas import HistoryMessage, OutfitAlternative, RecommendContext, WardrobeItem
 from app.services.textutils import normalize
 
 
@@ -131,7 +131,9 @@ def small_talk_reply(query: str) -> str | None:
     return _SMALL_TALK_REPLIES.get(phrase)
 
 
-_ADVICE_RE = re.compile(r"\b(?:что такое|как (?:носить|сочетать|выбрать)|с чем носить|какие? (?:цвета|тренды)|объясни\w*|расскажи\w*)\b")
+_ACTIONABLE_ADVICE = r"(?:как (?:носить|сочетать|выбрать)|с чем носить)"
+_ADVICE_RE = re.compile(rf"\b(?:{_ACTIONABLE_ADVICE}|что такое|какие? (?:цвета|тренды)|объясни\w*|расскажи\w*)\b")
+_ACTIONABLE_ADVICE_RE = re.compile(rf"\b{_ACTIONABLE_ADVICE}\b")
 _WARDROBE_RE = re.compile(r"\b(?:из (?:моих вещей|моей капсулы|(?:моего )?гардероба)|в мо[её]м гардеробе)\b")
 _ASSEMBLE = r"(?:соб(?:ери|рать|ерите)|подб(?:ери|рать|ерите)|состав(?:ь|ить|ьте)|предлож(?:и|ить|ите)|созда(?:й|ть|йте)|сдела(?:й|ть|йте))"
 _OUTFIT = r"(?:образ|лук|комплект|аутфит)"
@@ -140,6 +142,11 @@ _OUTFIT_RE = re.compile(
     rf"|(?:что|как) (?:надеть|одеться)|{_OUTFIT}\b(?:\s+(?:в|для|на|под|к|с|со|без)\b|[.!?]*$))"
 )
 _OUTFIT_RETRY_RE = re.compile(rf"(?:ну\s+)?{_ASSEMBLE}\s+{_OUTFIT}(?:\s*,?\s*пожалуйста)?[.!?…]*")
+_ACCEPT_ALTERNATIVE_RE = re.compile(
+    r"(?:да|давай(?:те)?|соглас(?:ен|на)|ок(?:ей)?|хорошо|подойдет)"
+    r"(?:[ ,]+(?:давай(?:те)? )?с (?:ней|ним|ними|этой вещью|этой парой))?"
+    r"(?:,?\s+пожалуйста)?[.!…]*"
+)
 _REVISION_RE = re.compile(
     r"\b(?:потеплее|полегче|прохладнее|теплее|наряднее|строже|попроще|удобнее|сделай его|замени\w*|"
     r"другой (?:образ|вариант)|еще (?:один |вариант)|а если|а на|а в|а для|а без)\b"
@@ -163,18 +170,82 @@ def is_outfit_query(query: str) -> bool:
     )
 
 
+def is_generic_advice(query: str) -> bool:
+    return bool(_ADVICE_RE.search(normalize(query))) and not is_outfit_query(query)
+
+def is_actionable_advice(query: str) -> bool:
+    return bool(_ACTIONABLE_ADVICE_RE.search(normalize(query))) and not is_outfit_query(query)
+
+
+def is_outfit_retry(query: str) -> bool:
+    return bool(_OUTFIT_RETRY_RE.fullmatch(normalize(query).strip()))
+
+
+
 def outfit_request_text(query: str, history: list[HistoryMessage], *, before: int | None = None) -> str:
     """Короткая просьба повторяет только последний запрос, завершившийся без карточки."""
     stop = len(history) if before is None else before
-    while stop >= 2 and _OUTFIT_RETRY_RE.fullmatch(normalize(query).strip()):
+    while stop >= 2 and is_outfit_retry(query):
         user, reply = history[stop - 2], history[stop - 1]
         if (user.sender != "user" or reply.sender != "assistant" or reply.has_outfit or reply.item_ids
-                or not is_outfit_query(user.text)):
+                or not (reply.outfit_alternative or is_outfit_query(user.text))):
             break
-        if not _OUTFIT_RETRY_RE.fullmatch(normalize(user.text).strip()):
+        if not is_outfit_retry(user.text):
             return user.text
         stop -= 2
     return query
+
+
+def accepts_alternative(query: str) -> bool:
+    return bool(_ACCEPT_ALTERNATIVE_RE.fullmatch(normalize(query).strip()))
+
+
+def latest_outfit_alternative(
+    history: list[HistoryMessage], *, before: int | None = None,
+) -> tuple[str, OutfitAlternative] | None:
+    stop = len(history) if before is None else before
+    if stop < 2:
+        return None
+    user, reply = history[stop - 2:stop]
+    offer = reply.outfit_alternative
+    if (user.sender != "user" or reply.sender != "assistant" or not offer
+            or reply.has_outfit or reply.item_ids):
+        return None
+    return offer.query or outfit_request_text(user.text, history, before=stop - 2), offer
+
+
+
+def accepted_outfit_alternative(
+    query: str, history: list[HistoryMessage], *, before: int | None = None,
+) -> tuple[str, OutfitAlternative] | None:
+    """An agreement must immediately follow an offer; only bare retries can continue it."""
+    stop = len(history) if before is None else before
+    retries: list[HistoryMessage] = []
+    acceptance_token = None
+    while stop >= 2 and is_outfit_retry(query):
+        user, reply = history[stop - 2:stop]
+        if user.sender != "user" or reply.sender != "assistant":
+            return None
+        if reply.outfit_alternative and not (reply.has_outfit or reply.item_ids):
+            return None  # Asking to assemble is not consent to the offer.
+        retries.append(reply)
+        if user.chat_action == "accept_alternative":
+            acceptance_token, stop = user.offer_token or "", stop - 2
+            break
+        if user.chat_action:
+            return None  # A different structured action cannot extend a previous acceptance.
+        query, stop = user.text, stop - 2
+    if acceptance_token is None and not accepts_alternative(query):
+        return None
+    accepted = latest_outfit_alternative(history, before=stop)
+    if accepted is None:
+        return None
+    _, offer = accepted
+    if acceptance_token is not None and acceptance_token != offer.token:
+        return None
+    if any((answer.has_outfit or answer.item_ids) and offer.item_id not in answer.item_ids for answer in retries):
+        return None
+    return accepted
 
 
 def outfit_revision(query: str, prior_request: str | None) -> tuple[str | None, bool]:
@@ -201,6 +272,8 @@ def names_occasion(query: str) -> bool:
 
 def is_outfit_revision(query: str) -> bool:
     text = normalize(query)
+    if _NEW_OCCASION_RE.match(text) and not names_occasion(text):
+        return False  # A bare prepositional phrase is not an outfit occasion by itself.
     return bool(_REVISION_RE.search(text)) and not _ADVICE_RE.search(text)
 
 

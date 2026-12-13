@@ -50,8 +50,9 @@ def _events(client, **payload):
 def test_health(client):
     body = client.get("/health").json()
     assert body["status"] == "ok"
-    assert body["llm"] == {"provider": "mock", "model": "rule-based-stylist"}
+    assert body["llm"] == {"provider": "mock", "model": "rule-based-stylist", "fallback_model": None}
     assert body["retrieval"]["engine"] == "builtin-bm25"
+    assert body["photo_vision_model"] is None
 
 
 def test_cors_allows_vite_dev_origin(client):
@@ -367,6 +368,157 @@ def test_conversation_outage_does_not_trigger_outfit_fallback(make_client):
     result = _events(make_client(llm=ScriptedLLM([LLMError("offline")])), query="Что такое оверсайз?")[-1][1]
     assert result["source"] == "fallback" and "suggestedOutfit" not in result and not result["missingSlots"]
 
+
+def test_language_request_remains_conversation_with_old_outfit_history(make_client):
+    llm = ScriptedLLM(['{"text":"Ja, natürlich."}'])
+    events = _events(make_client(llm=llm), query="а на немецком???", history=_OFFICE_HISTORY)
+    result = events[-1][1]
+    assert result["source"] == "llm" and "suggestedOutfit" not in result
+    assert all(event != "retrieval" for event, _ in events)
+
+
+def test_explicit_language_action_and_client_owned_preference(make_client):
+    llm = ScriptedLLM([
+        '{"language":"de","action":"set_language"}',
+        '{"text":"Das passt.","replyLanguage":"en"}',
+        '{"text":"Sounds good."}',
+        '{"action":"set_language","language":"en"}',
+    ])
+    client = make_client(llm=llm)
+    events = _events(client, query="а на немецком???", history=_OFFICE_HISTORY)
+    assert [payload for name, payload in events if name == "status"] == [
+        {"stage": "generation", "scope": "conversation"},
+    ]
+    result = events[-1][1]
+    assert result["replyLanguage"] == "de" and result["source"] == "rules"
+    assert result["text"] == "Gern, ich antworte auf Deutsch."
+    assert not result["canSearchWardrobe"] and "suggestedOutfit" not in result
+
+    # The preference is supplied per request, not guessed from old turns or leaked to other chats.
+    result = _recommend(client, query="Thanks!", reply_language="de", history=_OFFICE_HISTORY)
+    assert result["text"] == "Das passt." and "replyLanguage" not in result
+    result = _recommend(client, query="Thanks!")
+    assert result["text"] == "Sounds good." and "replyLanguage" not in result
+    result = _recommend(client, query="Let's switch to English", reply_language="de")
+    assert result["replyLanguage"] == "en" and result["text"] == "Sure, I’ll reply in English."
+
+
+@pytest.mark.parametrize("retry,source,cta", [
+    ('{"text":"Kombiniere sie mit geraden Jeans."}', "llm", True),
+    ('{"action":"search_wardrobe"}', "fallback", False),
+    (LLMError("offline"), "fallback", False),
+])
+def test_generic_advice_retries_text_only_on_mistaken_model_search(make_client, retry, source, cta):
+    llm = ScriptedLLM(['{"action":"search_wardrobe"}', retry])
+    events = _events(make_client(llm=llm), query="С чем носить чёрные ботинки на выставку?",
+                     history=_OFFICE_HISTORY, wardrobe=[], debug=True, reply_language="de")
+    result = events[-1][1]
+    assert result["source"] == source and result["canSearchWardrobe"] is cta
+    assert "suggestedOutfit" not in result and "retrieval" not in result and not result["missingSlots"]
+    assert [payload["stage"] for name, payload in events if name == "status"] == ["generation"]
+    assert len(llm.calls) == result["meta"]["llmAttempts"] == 2
+
+
+@pytest.mark.parametrize("retry,expected", [
+    ('{"text":"Alles klar."}', "Alles klar."),
+    ('{"text":"Хорошо."}', "Ich konnte keine Antwort vorbereiten. Bitte versuche es erneut."),
+    ('{"action":"set_language","language":"ru"}', "Ich konnte keine Antwort vorbereiten. Bitte versuche es erneut."),
+])
+def test_language_retry_does_not_publish_wrong_script_or_change_preference(make_client, retry, expected):
+    llm = ScriptedLLM(['{"text":"Хорошо."}', retry])
+    result = _recommend(make_client(llm=llm), query="бог с тобой", reply_language="de")
+    assert result["text"] == expected and "replyLanguage" not in result
+    assert result["meta"]["llmAttempts"] == 2 and "retriever" not in result["meta"]
+
+
+@pytest.mark.parametrize("query,raw,cta", [
+    ("Спасибо!", '{"text":"Пожалуйста!","can_search_wardrobe":true}', False),
+    ("А если иначе?", '{"text":"Уточните, какую вещь вы имеете в виду?"}', False),
+    ("Что такое оверсайз?", '{"text":"Это свободный крой."}', False),
+    ("How should I style loafers?", '{"text":"Try straight-leg jeans.","can_search_wardrobe":true}', True),
+])
+def test_conversation_cta_is_for_style_advice(make_client, query, raw, cta):
+    result = _recommend(make_client(llm=ScriptedLLM([raw])), query=query)
+    assert result["canSearchWardrobe"] is cta
+
+
+def test_structured_search_uses_original_query_and_bypasses_card_edits(make_client):
+    query = "С чем носить лоферы в офис?"
+    llm = ScriptedLLM([
+        '{"text":"С прямыми брюками.","can_search_wardrobe":true,"query":"Образ для пляжа"}',
+        _answer(["item-1", "item-4", "item-8"]),
+        _answer(["item-1", "item-4", "item-8"]),
+    ])
+    client = make_client(llm=llm)
+    card_history = [dict(turn) for turn in _OFFICE_HISTORY]
+    card_history[-1]["itemIds"] = ["item-1", "item-4", "item-8"]
+    advice = _recommend(client, query=query, history=card_history)
+    assert advice["canSearchWardrobe"] and "query" not in advice
+    history = [*card_history, {"sender": "user", "text": query}, {"sender": "assistant", "text": advice["text"]}]
+    events = _events(client, query=query, history=history, chat_action="search_wardrobe", debug=True)
+    result = events[-1][1]
+    assert "suggestedOutfit" in result and "edit" not in result and not result["canSearchWardrobe"]
+    assert [payload for name, payload in events if name == "status"][:2] == [
+        {"stage": "retrieval"}, {"stage": "generation", "scope": "outfit"},
+    ]
+    assert query in llm.calls[1][-1]["content"] and "Образ для пляжа" not in llm.calls[1][-1]["content"]
+
+    direct = _recommend(client, query=query.rstrip("?") + " из моего гардероба?", history=history)
+    assert "suggestedOutfit" in direct and "edit" not in direct
+
+
+def test_intent_router_can_clarify_instead_of_building_an_outfit(make_client):
+    llm = ScriptedLLM(['{"text":"Для какой традиции или события нужен образ?"}'])
+    events = _events(make_client(llm=llm, llm_intent_routing=True), query="Составь еврейский образ", debug=True)
+    assert [p for event, p in events if event == "status"] == [{"stage": "generation", "scope": "conversation"}]
+    result = events[-1][1]
+    assert result["text"] == "Для какой традиции или события нужен образ?"
+    assert "suggestedOutfit" not in result and "retrieval" not in result and not result["canSearchWardrobe"]
+
+
+def test_only_checked_outfit_can_publish_a_model_comment(make_client):
+    llm = ScriptedLLM([
+        '{"action":"search_wardrobe"}',
+        _answer(["missing", "item-4", "item-8"], "Непроверенный черновик"),
+        _answer(["item-1", "item-4", "item-8"], "Лоферы поддерживают деловой тон."),
+    ])
+    events = _events(make_client(llm=llm, llm_intent_routing=True), query="Собери образ в офис")
+    assert [p["stage"] for event, p in events if event == "status"] == ["generation", "retrieval", "generation", "validation"]
+    result = events[-1][1]
+    assert set(result["referencedItemIds"]) == {"item-1", "item-4", "item-8"}
+    assert [p["text"] for event, p in events if event == "delta"] == ["Лоферы поддерживают деловой тон."]
+    assert result["suggestedOutfit"]["description"] == result["text"] == "Лоферы поддерживают деловой тон."
+
+
+def test_unresolved_card_edit_cannot_turn_into_wardrobe_search(make_client):
+    llm = ScriptedLLM(['{"action":"search_wardrobe"}'])
+    history = [{"sender": "assistant", "text": "Офисный образ", "itemIds": ["item-1", "item-4", "item-8"]}]
+    events = _events(make_client(llm=llm, llm_intent_routing=True), query="Замени вот это", history=history, debug=True)
+    assert [p["stage"] for event, p in events if event == "status"] == ["generation"]
+    result = events[-1][1]
+    assert "suggestedOutfit" not in result and not result["canSearchWardrobe"] and "retrieval" not in result
+
+
+@pytest.mark.parametrize("raw", [
+    '{"action":"accept_alternative"}',
+    '{"action":"search_wardrobe","text":"Готово!"}',
+    '{"action":"search_wardrobe","query":"Подбери образ в офис"}',
+    '{"action":"search_wardrobe","action":"search_wardrobe"}',
+    '{"action":"set_language","language":"xx"}',
+    '{"action":"set_language","language":"de","text":"Готово!"}',
+    '{"action":"set_language","language":"de","action":"search_wardrobe"}',
+    '{"action":"search_wardrobe","language":"de"}',
+    '{"action":"set_language","language":"de","can_search_wardrobe":true}',
+    '{"action":"replace_slot","slot":"shoes","item_id":"item-1"}',
+    '{"action":"replace_slot","slot":"invalid"}',
+])
+def test_invalid_chat_action_cannot_start_search_or_leak_a_draft(make_client, raw):
+    events = _events(make_client(llm=ScriptedLLM([raw])), query="Что скажешь?", debug=True)
+    result = events[-1][1]
+    assert [payload["stage"] for name, payload in events if name == "status"] == ["generation"]
+    assert result["source"] == "fallback" and not result["referencedItemIds"]
+    assert "suggestedOutfit" not in result and "retrieval" not in result and "Готово!" not in result["text"]
+    assert "replyLanguage" not in result and not result["canSearchWardrobe"]
 
 # --- гардероб ---------------------------------------------------------------------------
 

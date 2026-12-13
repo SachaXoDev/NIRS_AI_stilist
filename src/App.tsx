@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
-import type { WardrobeItem, ChatMessage, ChatThread, UserAccount, OutfitLook } from './types';
+import { isReplyLanguage } from './types';
+import type { WardrobeItem, ChatMessage, ChatThread, UserAccount, OutfitLook, ReplyLanguage, ChatAction } from './types';
 import { INITIAL_WARDROBE } from './data/initialWardrobe';
 import capsuleExtra from '../rag/data/wardrobe_capsule_extra.json';
 import { INITIAL_CHAT_THREADS } from './data/initialChats';
-import { askStylist } from './services/stylistApi';
+import { askStylist, StylistError } from './services/stylistApi';
+import { fetchBaseCapsule, fetchServerWardrobe, MAX_WARDROBE_ITEMS, syncServerWardrobe } from './services/wardrobeApi';
 import { getCurrentUser, logoutUser } from './services/authService';
 import { WardrobeSidebar } from './components/WardrobeSidebar';
 import { ChatListSidebar } from './components/ChatListSidebar';
@@ -281,21 +283,47 @@ function MainApp() {
   });
 
   // При смене пользователя (логин/логаут/регистрация) загружаем именно его персональные данные
+  const serverSyncReady = useRef(false);
   useEffect(() => {
-    if (currentUser) {
-      const userWardrobe = loadUserWardrobe(currentUser);
-      setWardrobe(userWardrobe);
+    if (!currentUser) return;
+    const userWardrobe = loadUserWardrobe(currentUser);
+    setWardrobe(userWardrobe);
 
-      const userThreads = loadUserThreads(currentUser);
-      setThreads(userThreads);
-      setActiveThreadId(userThreads[0]?.id || 'thread-active');
+    const userThreads = loadUserThreads(currentUser);
+    setThreads(userThreads);
+    setActiveThreadId(userThreads[0]?.id || 'thread-active');
 
-      const userSaved = loadUserSavedOutfits(currentUser);
-      setSavedOutfits(userSaved);
+    const userSaved = loadUserSavedOutfits(currentUser);
+    setSavedOutfits(userSaved);
+
+    // Пока снимок с сервера не пришёл, отправлять свой нельзя: пустой локальный гардероб
+    // стёр бы серверный. Гость на сервере не хранится — он живёт только в сессии.
+    const userId = currentUser.id;
+    serverSyncReady.current = false;
+    if (userId.startsWith('guest-')) {
+      serverSyncReady.current = true;
+      return;
     }
+    let cancelled = false;
+    void (async () => {
+      const serverWardrobe = await fetchServerWardrobe(userId);
+      if (cancelled) return;
+      // null — сервер недоступен: остаёмся на локальном снимке, он уйдёт при следующей правке.
+      if (serverWardrobe !== null) {
+        // Сервер отвечает за совпадающие id, а вещи, которые есть только в этом браузере,
+        // не теряются: иначе правки без сети или со второго устройства пропадали бы молча.
+        const known = new Set(serverWardrobe.map((item) => item.id));
+        const merged = [...serverWardrobe, ...userWardrobe.filter((item) => !known.has(item.id))];
+        setWardrobe(merged);
+        if (merged.length !== serverWardrobe.length) void syncServerWardrobe(userId, merged);
+      }
+      serverSyncReady.current = true;
+    })();
+    return () => { cancelled = true; };
   }, [currentUser]);
 
   const requestsRef = useRef(new Map<string, AbortController>());
+  const languageRevisions = useRef(new Map<string, number>());
   const [drafts, setDrafts] = useState<Partial<Record<string, ChatMessage>>>({});
 
   useEffect(() => {
@@ -317,6 +345,14 @@ function MainApp() {
       const key = getUserWardrobeKey(currentUser.id);
       localStorage.setItem(key, JSON.stringify(wardrobe));
     }
+  }, [wardrobe, currentUser]);
+
+  // Тот же снимок уходит на сервер: поиск и карточки работают по нему. Правки идут пачкой.
+  useEffect(() => {
+    if (!currentUser || currentUser.id.startsWith('guest-') || !serverSyncReady.current) return;
+    const userId = currentUser.id;
+    const timer = setTimeout(() => { void syncServerWardrobe(userId, wardrobe); }, 800);
+    return () => clearTimeout(timer);
   }, [wardrobe, currentUser]);
 
   // Сохраняем диалоги в ключ пользователя (кроме гостя — гость живет только в памяти сессии)
@@ -349,10 +385,12 @@ function MainApp() {
     setSavedOutfits((prev) => prev.filter((o) => o.id !== outfitId));
   };
 
-  const handleRestoreDefaultCapsule = () => {
+  const handleRestoreDefaultCapsule = async () => {
+    // Капсула бренда приходит с сервера; локальный JSON остаётся запасным вариантом без бэкенда.
+    const capsule = (await fetchBaseCapsule()) ?? BASE_CAPSULE;
     setWardrobe((current) => {
       const existing = new Set(current.map((item) => item.id));
-      const additions = BASE_CAPSULE.filter((item) => !existing.has(item.id));
+      const additions = capsule.filter((item) => !existing.has(item.id));
       return additions.length ? [...current, ...additions] : current;
     });
   };
@@ -387,6 +425,7 @@ function MainApp() {
   const handleDeleteThread = (threadId: string) => {
     requestsRef.current.get(threadId)?.abort();
     requestsRef.current.delete(threadId);
+    languageRevisions.current.delete(threadId);
     clearDraft(threadId);
     setThreads((prev) => {
       const remaining = prev.filter((t) => t.id !== threadId);
@@ -408,6 +447,14 @@ function MainApp() {
     setMobileViewingList(false);
   };
 
+  const handleReplyLanguageChange = (replyLanguage: ReplyLanguage | undefined) => {
+    if (!activeThread) return;
+    const { id } = activeThread;
+    const revisions = languageRevisions.current;
+    revisions.set(id, (revisions.get(id) ?? 0) + 1);
+    setThreads((prev) => prev.map((thread) => thread.id === id ? { ...thread, replyLanguage } : thread));
+  };
+
   const clearDraft = (threadId: string) => {
     setDrafts((prev) => {
       const next = { ...prev };
@@ -420,10 +467,17 @@ function MainApp() {
     const requests = requestsRef.current;
     requests.forEach((controller) => controller.abort());
     requests.clear();
+    languageRevisions.current.clear();
     setDrafts({});
   };
 
-  const requestReply = async (threadId: string, text: string, history: ChatMessage[] = []) => {
+  const requestReply = async (
+    thread: ChatThread,
+    turn: ChatMessage,
+    context?: { occasion?: string; weather?: string; vibe?: string },
+  ) => {
+    const { id: threadId, messages: history, replyLanguage } = thread;
+    const languageRevision = languageRevisions.current.get(threadId);
     const requests = requestsRef.current;
     const controller = new AbortController();
     requests.set(threadId, controller);
@@ -435,14 +489,24 @@ function MainApp() {
     };
     setDrafts((prev) => ({ ...prev, [threadId]: draft }));
 
-    const commitReply = (message: ChatMessage, useReplyTitle = false) => {
-      if (controller.signal.aborted) return;
+    const updateDraft = (patch: Pick<ChatMessage, 'text'> | Pick<ChatMessage, 'loadingStage'>) => {
+      if (controller.signal.aborted || requests.get(threadId) !== controller) return;
+      setDrafts((prev) => {
+        const current = prev[threadId];
+        return current?.id === draft.id ? { ...prev, [threadId]: { ...current, ...patch } } : prev;
+      });
+    };
+
+    const commitReply = (message: ChatMessage, useReplyTitle = false, responseLanguage?: ReplyLanguage) => {
+      if (controller.signal.aborted || requests.get(threadId) !== controller) return;
+      const applyLanguage = isReplyLanguage(responseLanguage) && languageRevisions.current.get(threadId) === languageRevision;
       const outfitTitle = useReplyTitle ? message.suggestedOutfit?.title.trim() : undefined;
       setThreads((prev) => prev.map((thread) => {
         if (thread.id !== threadId) return thread;
         const autoTitle = useReplyTitle && thread.autoTitlePending;
         return {
           ...thread,
+          ...(applyLanguage ? { replyLanguage: responseLanguage } : {}),
           ...(autoTitle ? { title: outfitTitle || 'Совет стилиста', autoTitlePending: !outfitTitle } : {}),
           updatedAt: message.timestamp,
           messages: [...thread.messages, message],
@@ -451,35 +515,56 @@ function MainApp() {
     };
 
     try {
-      const response = await askStylist(text, wardrobe, undefined, {
+      const response = await askStylist(turn.stylistQuery ?? turn.text, wardrobe, context, {
         userId: currentUser?.id,
         signal: controller.signal,
-        history: history.slice(-12).map(({ sender, text, suggestedOutfit }) => ({
+        replyLanguage: isReplyLanguage(replyLanguage) ? replyLanguage : undefined,
+        chatAction: turn.chatAction,
+        offerToken: turn.offerToken,
+        // The demo cannot tell whether a backend turn was advice, an edit, or a checked outfit request.
+        requireBackendOnFailure: true,
+        history: history.slice(-12).map(({ sender, text, stylistQuery, suggestedOutfit, editedOutfit, outfitAlternative, chatAction, offerToken }) => ({
           sender,
           text: suggestedOutfit
             ? `${text.slice(0, 200)}\nВ образе: ${suggestedOutfit.items.map((item) => item.title).join(', ')}`.slice(0, 500)
-            : text.slice(0, 500),
+            : (stylistQuery ?? text).slice(0, 2000),
+          chatAction,
+          offerToken,
           hasOutfit: Boolean(suggestedOutfit),
+          editedOutfit,
           // По этим ID сервер правит образ точечно («замени обувь»), не угадывая состав по названиям.
           itemIds: suggestedOutfit?.items.map((item) => item.id),
+          outfitAlternative,
         })),
-        onText: (partial) => {
-          if (!controller.signal.aborted) {
-            setDrafts((prev) => ({ ...prev, [threadId]: { ...draft, text: partial } }));
-          }
-        },
+        onText: (text) => updateDraft({ text }),
+        onStage: (loadingStage) => updateDraft({ loadingStage }),
       });
       commitReply({
         ...draft,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         text: response.text,
         suggestedOutfit: response.suggestedOutfit,
+        editedOutfit: Boolean(response.edit),
         referencedItemIds: response.referencedItemIds,
-      }, true);
+        outfitAlternative: response.outfitAlternative,
+        canSearchWardrobe: response.canSearchWardrobe,
+        diagnostics: {
+          source: response.source,
+          retriever: response.meta?.retriever ?? undefined,
+          // Модель отвечала только при source llm/mock: у rules, none и fallback её не было.
+          llmModel: response.source === 'llm' || response.source === 'mock' ? response.meta?.llmModel : undefined,
+        },
+      }, true, response.replyLanguage);
     } catch (error) {
       if (controller.signal.aborted) return;
       console.error(error);
-      commitReply({ ...draft, text: 'Не удалось получить ответ стилиста. Пожалуйста, повторите запрос.' });
+      // Сервер объяснил причину (лимит длины, поиск недоступен) — показываем её, а не заглушку.
+      commitReply({
+        ...draft,
+        text: error instanceof StylistError
+          ? error.message
+          : 'Не удалось получить ответ стилиста. Пожалуйста, повторите запрос.',
+      });
     } finally {
       if (requests.get(threadId) === controller) {
         requests.delete(threadId);
@@ -488,23 +573,63 @@ function MainApp() {
     }
   };
 
-  const handleSendMessage = (text: string) => {
+  const handleSendMessage = (
+    text: string,
+    action?: { kind: ChatAction; responseId: string },
+    context?: { occasion?: string; weather?: string; vibe?: string },
+  ) => {
     if (!activeThread || requestsRef.current.has(activeThread.id)) return;
-    const currentId = activeThread.id;
+    const { id: currentId, messages } = activeThread;
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    // Сервер принимает не больше 500 вещей в снимке: объясняем это до запроса, а не после 422.
+    if (wardrobe.length > MAX_WARDROBE_ITEMS) {
+      setThreads((prev) => prev.map((thread) => thread.id === currentId
+        ? {
+          ...thread,
+          updatedAt: timeStr,
+          messages: [...thread.messages, {
+            id: `limit-${Date.now()}`,
+            sender: 'assistant' as const,
+            timestamp: timeStr,
+            text: `В гардеробе ${wardrobe.length} вещей, а сервер принимает не больше ${MAX_WARDROBE_ITEMS}. Удалите лишние вещи и повторите запрос.`,
+          }],
+        }
+        : thread));
+      return;
+    }
+
+    let stylistQuery: string | undefined;
+    let offerToken: string | undefined;
+    if (action) {
+      const reply = messages.at(-1);
+      const original = messages.at(-2);
+      if (reply?.id !== action.responseId || reply.sender !== 'assistant' ||
+          reply.suggestedOutfit || original?.sender !== 'user') return;
+      if (action.kind === 'search_wardrobe') {
+        if (!reply.canSearchWardrobe || reply.outfitAlternative) return;
+        stylistQuery = original.stylistQuery ?? original.text;
+      } else {
+        offerToken = reply.outfitAlternative?.token;
+        if (!offerToken) return;
+      }
+    }
 
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
       sender: 'user',
       timestamp: timeStr,
       text,
+      stylistQuery,
+      chatAction: action?.kind,
+      offerToken,
     };
 
     setThreads((prev) => prev.map((thread) => thread.id === currentId
       ? { ...thread, updatedAt: timeStr, messages: [...thread.messages, userMsg] }
       : thread));
 
-    void requestReply(currentId, text, activeThread.messages);
+    void requestReply(activeThread, userMsg, context);
   };
 
   const handleAddItem = (item: WardrobeItem) => {
@@ -550,7 +675,7 @@ function MainApp() {
     setCurrentScreen('atelier');
     setAtelierTab('chat');
     setMobileViewingList(false);
-    void requestReply(newId, contextPrompt);
+    void requestReply({ ...newThread, messages: [] }, userMsg, occasion ? { occasion } : undefined);
   };
 
   const handleLogoutClick = () => {
@@ -670,7 +795,10 @@ function MainApp() {
                       threads={threads}
                       wardrobe={wardrobe}
                       draft={drafts[activeThread.id]}
-                      onSendMessage={handleSendMessage}
+                      replyLanguage={isReplyLanguage(activeThread.replyLanguage) ? activeThread.replyLanguage : undefined}
+                      onReplyLanguageChange={handleReplyLanguageChange}
+                      onChatAction={(kind, responseId, label) => handleSendMessage(label, { kind, responseId })}
+                      onSendMessage={(text, context) => handleSendMessage(text, undefined, context)}
                       onCreateNewChat={() => handleCreateNewThread()}
                       onSelectItem={(item) => setSelectedItem(item)}
                       showBackButton={true}

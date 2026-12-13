@@ -14,6 +14,7 @@ from app.rag.wardrobe_rag_engine import WardrobeRagEngine
 from app.services.llm.base import LLMClient
 from app.services.llm.factory import build_llm
 from app.services.orchestrator import StylistService
+from app.services.photo_vision import build_photo_vision
 from app.services.product_text import build_product_reader
 from app.storage.app_store import DEMO_USER_ID, AppStore, load_base_capsule, load_wardrobe_file
 
@@ -50,7 +51,16 @@ def create_app(
     store = AppStore(settings.database_path)
     engine = engine or build_engine(settings, store)
     _seed_demo_wardrobe(engine, settings)
-    service = StylistService(settings=settings, store=store, engine=engine, llm=llm or build_llm(settings))
+    outfit_llm = llm or build_llm(settings)
+    conversation_llm = None
+    if llm is None and settings.llm_provider == "openai" and settings.llm_conversation_model:
+        conversation_llm = build_llm(settings.model_copy(update={"llm_model": settings.llm_conversation_model}))
+    # Маршрутизация намерений — только основная модель: у FallbackLLM берём её без запасной.
+    routing_llm = getattr(conversation_llm or outfit_llm, "primary", None)
+    service = StylistService(
+        settings=settings, store=store, engine=engine, llm=outfit_llm, conversation_llm=conversation_llm,
+        routing_llm=routing_llm,
+    )
 
     app = FastAPI(
         title=settings.app_name,
@@ -63,6 +73,7 @@ def create_app(
     app.state.settings = settings
     app.state.service = service
     app.state.photo_recognizer = engine.recognize_photo if isinstance(engine, WardrobeRagEngine) else None
+    app.state.photo_vision = build_photo_vision(settings)
     app.state.product_reader = build_product_reader(settings)
 
     app.add_middleware(
@@ -81,8 +92,13 @@ def create_app(
         return {
             "status": "ok",
             "version": API_VERSION,
-            "llm": {"provider": provider, "model": model},
+            "llm": {
+                "provider": provider,
+                "model": model,
+                "fallback_model": settings.llm_fallback_model or None,
+            },
             "retrieval": service.engine_info(),
+            "photo_vision_model": settings.photo_vision_model or None,
         }
 
     return app

@@ -211,18 +211,3 @@ def classify_followup(query: str) -> FollowUp | None:
     ):
         return FollowUp(kind="card_question")
     return None
-
-
-_CONTEXT_RE = re.compile(
-    r"^(?:а|и|но|ну|тогда|ладно|хорошо)\b|" + _W
-    + r"(?:эт\w+|так\w+\s+же|он[аои]?\b|его\b|ее\b|их\b|нем\b|ней\b|ним\b|тоже|еще|прошл\w+|предыдущ\w+|выше\b"
-      r"|вместо|ты\s+(?:говорил|сказал|советовал)\w*)"
-)
-
-
-def refers_to_dialogue(query: str) -> bool:
-    """Нужна ли реплике история диалога. Самостоятельный вопрос («с чем носить чёрные ботинки
-    на день рождения?») отправляется модели без прошлых сообщений, чтобы старый повод
-    (например, пляж) не просочился в ответ."""
-    text = normalize(query).strip()
-    return len(text.split()) <= 3 or bool(_CONTEXT_RE.search(text))

@@ -2,7 +2,7 @@
 import pytest
 
 from app.services.analysis import starts_new_topic
-from app.services.followup import classify_followup, refers_to_dialogue
+from app.services.followup import classify_followup
 
 
 @pytest.mark.parametrize("query, kind, slot", [
@@ -63,15 +63,3 @@ def test_ordinary_remarks_are_not_edits(query):
 ])
 def test_explicit_new_request_wins_over_an_edit(query, expected):
     assert starts_new_topic(query) is expected
-
-
-@pytest.mark.parametrize("query, expected", [
-    ("С чем носить чёрные ботинки на день рождения?", False),
-    ("Какие цвета сочетаются с бордовым в деловом гардеробе?", False),
-    ("А с кроссовками?", True),
-    ("Спасибо!", True),
-    ("а это подойдёт для собеседования в банке или лучше что-то строже", True),
-    ("Ты говорил про приталенный верх, поясни", True),
-])
-def test_only_self_contained_questions_drop_the_history(query, expected):
-    assert refers_to_dialogue(query) is expected

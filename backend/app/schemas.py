@@ -13,6 +13,8 @@ from pydantic.alias_generators import to_camel
 
 Category = Literal["tops", "bottoms", "outerwear", "shoes", "accessories"]
 Season = Literal["unknown", "all", "spring/summer", "autumn/winter"]
+ReplyLanguage = Literal["ru", "en", "de", "fr", "es", "it"]
+ChatAction = Literal["search_wardrobe", "accept_alternative", "decline_alternative"]
 
 CATEGORY_ORDER: tuple[str, ...] = ("outerwear", "tops", "bottoms", "shoes", "accessories")
 CATEGORY_LABELS_RU: dict[str, str] = {
@@ -104,6 +106,17 @@ class RecommendContext(BaseModel):
     vibe: str | None = Field(default=None, max_length=200)
 
 
+class OutfitAlternative(CamelModel):
+    """Предложенная замена, не карточка образа."""
+
+    item_id: str = Field(min_length=1, max_length=200)
+    slot: Category
+    context: RecommendContext | None = None
+    token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    # A CTA searches the original question, not the button label displayed in history.
+    query: str | None = Field(default=None, min_length=1, max_length=2000)
+
+
 class HistoryMessage(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -114,6 +127,16 @@ class HistoryMessage(BaseModel):
     # восстанавливает состав по названиям в тексте.
     item_ids: list[str] = Field(
         default_factory=list, max_length=8, validation_alias=AliasChoices("item_ids", "itemIds")
+    )
+    edited_outfit: bool = Field(default=False, validation_alias=AliasChoices("edited_outfit", "editedOutfit"))
+    outfit_alternative: OutfitAlternative | None = Field(
+        default=None, validation_alias=AliasChoices("outfit_alternative", "outfitAlternative"),
+    )
+    chat_action: ChatAction | None = Field(
+        default=None, validation_alias=AliasChoices("chat_action", "chatAction"),
+    )
+    offer_token: str | None = Field(
+        default=None, max_length=200, validation_alias=AliasChoices("offer_token", "offerToken"),
     )
 
 
@@ -161,6 +184,9 @@ class RecommendRequest(BaseModel):
     )
     context: RecommendContext | None = None
     history: list[HistoryMessage] = Field(default_factory=list, max_length=50)
+    reply_language: ReplyLanguage | None = None
+    chat_action: ChatAction | None = None
+    offer_token: str | None = Field(default=None, max_length=200)
 
     # Необязательные параметры поиска — для панели защиты. По умолчанию берутся из настроек.
     anchor_item_id: str | None = Field(
@@ -203,6 +229,9 @@ class RecommendResponse(CamelModel):
     text: str
     suggested_outfit: OutfitLook | None = None
     referenced_item_ids: list[str] = Field(default_factory=list)
+    outfit_alternative: OutfitAlternative | None = None
+    reply_language: ReplyLanguage | None = None
+    can_search_wardrobe: bool = False
 
     source: ResponseSource = "none"
     missing_slots: list[Category] = Field(default_factory=list)

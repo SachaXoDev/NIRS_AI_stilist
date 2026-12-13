@@ -28,7 +28,7 @@ class MockLLM:
                 "Обсуждение моды доступно с подключённой языковой моделью. "
                 "В деморежиме я могу подобрать образ из гардероба."
             )
-            return json.dumps({"text": text, "outfit": None}, ensure_ascii=False)
+            return json.dumps({"text": text}, ensure_ascii=False)
         return json.dumps({"outfit": {"item_ids": [item.id for item in context.assembly.items]}})
 
     async def stream(

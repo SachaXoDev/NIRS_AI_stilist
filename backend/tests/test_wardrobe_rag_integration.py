@@ -221,6 +221,191 @@ def test_beach_flip_flop_retry_keeps_request_until_the_user_changes_it(make_clie
     assert result["suggestedOutfit"]["occasion"] == "Деловой выход"
 
 
+def _dialogue_turn(query, result):
+    return [
+        {"sender": "user", "text": query},
+        {"sender": "assistant", "text": result["text"], "hasOutfit": "suggestedOutfit" in result,
+         "itemIds": result["referencedItemIds"], "outfitAlternative": result.get("outfitAlternative"),
+         "editedOutfit": "edit" in result},
+    ]
+
+
+@pytest.mark.parametrize("case", ["available", "missing", "not_grounded", "dropped_condition", "offer_pending"])
+def test_model_shoe_correction_keeps_office_card_and_checks_requirements(make_client, rag_engine, case):
+    candidate = {"id": "office-sneakers", "title": "Чёрные кроссовки", "category": "shoes", "color": "Чёрный"}
+    capsule = _capsule50()
+    ids = ["item-1", "item-4", "item-42"]
+    wardrobe = [capsule[item] for item in [*ids, "item-36", "item-39"]]
+    if case != "missing":
+        wardrobe.append(candidate)
+    query = "Какие туфли! Мне нужны кроссовки" if case != "not_grounded" else "Какие туфли! Мне нужны кеды"
+    action = '{"action":"replace_slot","slot":"shoes","replacement":"кроссовки"}'
+    if case == "dropped_condition":
+        action = '{"action":"replace_slot","slot":"shoes"}'
+    llm = ScriptedLLM([action, '{"action":"replace_slot","slot":"shoes"}'])
+    client = make_client(engine=rag_engine, llm=llm, llm_intent_routing=True)
+    history = _dialogue_turn("Подбери образ в офис", {"text": "Офис", "suggestedOutfit": {}, "referencedItemIds": ids})
+    if case == "offer_pending":
+        history.extend(_dialogue_turn("Образ со шлёпками", {
+            "text": "Заменить шлёпки сандалиями?", "referencedItemIds": [],
+            "outfitAlternative": {"itemId": "item-39", "slot": "shoes"},
+        }))
+    result = _recommend(client, query=query, history=history, wardrobe=wardrobe, user_id=f"intent-{case}", debug=True)
+    if case != "available":
+        assert "suggestedOutfit" not in result and not result["referencedItemIds"]
+        if case == "missing":
+            assert "Прежний образ оставляю без изменений" in result["text"]
+        return
+    assert result["suggestedOutfit"]["occasion"] == "Деловой выход"
+    assert result["edit"]["slot"] == "shoes" and result["edit"]["addedItemIds"] == ["office-sneakers"]
+    assert set(result["edit"]["keptItemIds"]) == {"item-1", "item-4"}
+    assert set(result["referencedItemIds"]) == {"item-1", "item-4", "office-sneakers"}
+    history.extend(_dialogue_turn(query, result))
+    again = _recommend(client, query="Поменяй кроссы на другие", history=history,
+                       user_id=f"intent-{case}", wardrobe=wardrobe)
+    assert again["suggestedOutfit"]["occasion"] == "Деловой выход"
+    assert again["edit"]["addedItemIds"] == ["item-36"]
+    assert set(again["edit"]["keptItemIds"]) == {"item-1", "item-4"}
+
+
+def test_accept_beach_alternative_is_new_outfit_and_retry_keeps_exact_pair(make_client, rag_engine):
+    client = make_client(engine=rag_engine)
+    wardrobe = list(_capsule50().values())
+    args = {"user_id": "beach-accepted-retry", "wardrobe": wardrobe, "debug": True}
+    history = [
+        {"sender": "user", "text": "Подбери образ в офис при -10°C"},
+        {"sender": "assistant", "text": "Образ для офиса", "hasOutfit": True,
+         "itemIds": ["item-1", "item-4", "item-36"]},
+        {"sender": "user", "text": "а на немецком???"},
+        {"sender": "assistant", "text": "Ja, wir können auf Deutsch weiterschreiben."},
+    ]
+    query = "Хочу собрать образ со шлепками на пляж"
+    offer = _recommend(client, query=query, history=history, context={"weather": "жара +30°C"}, **args)
+    assert offer["outfitAlternative"]["itemId"] == "item-39"
+    assert offer["missingSlots"] == ["shoes"] and not offer["referencedItemIds"]
+    history += _dialogue_turn(query, offer)
+    unconfirmed = _recommend(client, query="ну собери образ", history=history, **args)
+    assert "suggestedOutfit" not in unconfirmed and unconfirmed["missingSlots"] == ["shoes"]
+
+    for query in ("давай с ней", "ну собери образ", "ну собери образ"):
+        result = _recommend(client, query=query, history=history, **args)
+        assert result["suggestedOutfit"]["occasion"] == "Пляж" and "edit" not in result
+        assert {"item-18", "item-27", "item-39"} <= set(result["referencedItemIds"])
+        assert result["retrieval"]["context"]["temperature_c"] == 30
+        history += _dialogue_turn(query, result)
+
+    changed = _recommend(client, query="Подбери образ в офис", history=history, **args)
+    assert changed["suggestedOutfit"]["occasion"] == "Деловой выход"
+
+
+def test_model_routed_offer_needs_explicit_consent_and_cannot_be_tampered_with(make_client, rag_engine):
+    action = '{"action":"search_wardrobe"}'
+    accepted_ids = ["item-18", "item-27", "item-39"]
+    client = make_client(engine=rag_engine, llm=ScriptedLLM([action, action, action, action, _answer(accepted_ids)]))
+    args = {"user_id": "model-beach-offer", "wardrobe": list(_capsule50().values()), "debug": True}
+    query = "Мне бы образ целиком со шлёпками: на пляж, из того, что уже висит в шкафу."
+    offer = _recommend(client, query=query, **args)
+    assert "suggestedOutfit" not in offer and offer["outfitAlternative"]["itemId"] == "item-39"
+    history = _dialogue_turn(query, offer)
+
+    ambiguous = _recommend(client, query="Ну что думаешь?", history=history, **args)
+    assert not ambiguous["referencedItemIds"] and "retrieval" not in ambiguous
+    retried = _recommend(client, query="ну собери образ", history=history, **args)
+    assert "suggestedOutfit" not in retried and retried["outfitAlternative"]["itemId"] == "item-39"
+    history += _dialogue_turn("ну собери образ", retried)
+
+    tampered = [*history[:-1], {**history[-1], "outfitAlternative": {
+        **retried["outfitAlternative"], "itemId": "item-36",
+    }}]
+    rejected = _recommend(client, query="давай с ней", history=tampered, **args)
+    assert not rejected["referencedItemIds"] and "retrieval" not in rejected
+
+    stale = [*history, *_dialogue_turn("Что такое оверсайз?", {"text": "Свободный крой.", "referencedItemIds": []})]
+    rejected = _recommend(client, query="давай с ней", history=stale, **args)
+    assert not rejected["referencedItemIds"] and "retrieval" not in rejected
+
+    result = _recommend(client, query="давай с ней", history=history, **args)
+    assert result["suggestedOutfit"]["occasion"] == "Пляж"
+    assert set(result["referencedItemIds"]) == set(accepted_ids)
+
+
+def test_structured_offer_only_applies_to_latest_signed_turn(make_client, rag_engine):
+    client = make_client(engine=rag_engine)
+    capsule = _capsule50()
+    capsule["item-39"] = {**capsule["item-39"], "color": "Белый"}
+    args = {"user_id": "structured-beach-offer", "wardrobe": list(capsule.values()), "debug": True}
+    query = "С чем носить белые шлёпки на пляже?"
+    first = _recommend(client, query=query, chat_action="search_wardrobe", context={"weather": "жара +30°C"}, **args)
+    history = _dialogue_turn("Подобрать из моего гардероба", first)
+    history[0]["chatAction"] = "search_wardrobe"
+    old_token = first["outfitAlternative"]["token"]
+    assert first["outfitAlternative"]["query"] == query
+
+    second = _recommend(client, query="ну собери образ", history=history, **args)
+    assert "suggestedOutfit" not in second and second["outfitAlternative"]["query"] == query
+    history += _dialogue_turn("ну собери образ", second)
+    token = second["outfitAlternative"]["token"]
+    assert old_token != token
+
+    tampered = [*history[:-1], {**history[-1], "outfitAlternative": {
+        **second["outfitAlternative"], "query": "Подбери образ для пляжа",
+    }}]
+    stale = [*history, *_dialogue_turn("Спасибо", {"text": "Пожалуйста!", "referencedItemIds": []})]
+    for action in ("accept_alternative", "decline_alternative"):
+        for turns, supplied in ((history, old_token), (history, None), (tampered, token), (stale, token)):
+            response = client.post("/api/recommend-outfit/stream", json={
+                "query": "Подбери образ в офис", "chat_action": action, "history": turns,
+                "offer_token": supplied, **args,
+            })
+            assert response.status_code == 200 and "event: retrieval" not in response.text
+            assert '"stage": "retrieval"' not in response.text
+            result = json.loads(response.text.strip().split("\n\n")[-1].split("data: ", 1)[1])
+            assert result["source"] == "rules" and "актуально" in result["text"]
+            assert "suggestedOutfit" not in result and not result["referencedItemIds"]
+
+    declined = _recommend(client, query="Нет, без замены", chat_action="decline_alternative",
+                          history=history, offer_token=token, **args)
+    assert declined["source"] == "rules" and "retrieval" not in declined and "outfitAlternative" not in declined
+    declined_turn = _dialogue_turn("Нет, без замены", declined)
+    declined_turn[0].update(chatAction="decline_alternative", offerToken=token)
+    retry = _recommend(client, query="ну собери образ", history=[*history, *declined_turn], **args)
+    assert "suggestedOutfit" not in retry and retry["outfitAlternative"]["query"] == query
+
+    accepted = _recommend(client, query="Да, с этой вещью", chat_action="accept_alternative",
+                          history=history, offer_token=token, **args)
+    assert {"item-18", "item-27", "item-39"} <= set(accepted["referencedItemIds"])
+    assert "edit" not in accepted and accepted["retrieval"]["context"]["temperature_c"] == 30
+    accepted_turn = _dialogue_turn("Да, с этой вещью", accepted)
+    accepted_turn[0].update(chatAction="accept_alternative", offerToken=token)
+    retry = _recommend(client, query="ну собери образ", history=[*history, *accepted_turn], **args)
+    assert "item-39" in retry["referencedItemIds"] and retry["retrieval"]["context"]["temperature_c"] == 30
+
+
+@pytest.mark.parametrize("change", ["removed", "wrong_slot", "wrong_color", "too_hot", "unrelated_turn"])
+def test_alternative_is_rechecked_and_only_applies_to_live_offer(make_client, rag_engine, change):
+    client = make_client(engine=rag_engine)
+    capsule = _capsule50()
+    shoes = {**capsule["item-39"], "color": "Белый"}
+    second = {**shoes, "id": "second-sandals"}
+    wardrobe = list({**capsule, "item-39": shoes}.values()) + [second]
+    user_id = f"beach-offer-{change}"
+    query = "Собери образ с белыми шлёпками на пляж при +30°C"
+    offer = _recommend(client, query=query, user_id=user_id, wardrobe=wardrobe)
+    item_id = offer["outfitAlternative"]["itemId"]
+    history = _dialogue_turn(query, offer)
+    if change == "unrelated_turn":
+        other = "Что такое оверсайз?"
+        history += _dialogue_turn(other, _recommend(client, query=other, user_id=user_id, history=history))
+    else:
+        update = {"wrong_slot": {"category": "accessories"}, "wrong_color": {"color": "Черный"},
+                  "too_hot": {"weather": {"temperature_max": 20}}}.get(change)
+        wardrobe = [item if item["id"] != item_id else {**item, **(update or {})}
+                    for item in wardrobe if change != "removed" or item["id"] != item_id]
+    result = _recommend(client, query="давай с ней", user_id=user_id, history=history, wardrobe=wardrobe)
+    assert "suggestedOutfit" not in result and not result["referencedItemIds"]
+    assert result["missingSlots"] == ([] if change == "unrelated_turn" else ["shoes"])
+
+
 def test_engine_is_built_from_settings_like_in_integration_md(settings, tmp_path, monkeypatch):
     """Проверяем проводку `from_settings` (пути, аргументы конструкторов) без скачивания весов."""
     import wardrobe_rag.embedding as embedding

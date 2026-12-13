@@ -154,6 +154,7 @@ class WardrobeRagEngine:
                     temperature_c=query.temperature_c,
                 ),
                 anchor_item_id=query.anchor_item_id,
+                alternative_slot=query.alternative_slot,
                 exclude_item_ids=[i for i in query.exclude_item_ids if i != query.anchor_item_id],
                 require_outerwear=True if query.require_outerwear else None,
             )

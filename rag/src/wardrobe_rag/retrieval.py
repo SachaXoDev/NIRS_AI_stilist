@@ -14,7 +14,7 @@ from .config import RAGConfig
 from .constraints import (
     is_documented_flat, item_violations, requests_flat_shoes, required_slots, resolve_context, weather_warnings,
 )
-from .query_attributes import attribute_violations, preference_score, query_conditions
+from .query_attributes import attribute_violations, outfit_conditions, preference_score, query_conditions
 from .schemas import (
     CATEGORIES, Candidate, Category, RetrievalRequest, RetrievalResult, SlotSearchRequest, SlotSearchResult,
     VectorHit, WardrobeItem,
@@ -138,17 +138,23 @@ class RetrievalEngine:
         context = resolve_context(request)
         direction = thermal_direction(request.query, context)
         slots = [scope.target] if scope else required_slots(request, context, self.config)
-        conditions = query_conditions(request.query, scope.target if scope else None)
+        conditions = (query_conditions(request.query, scope.target) if scope
+                      else outfit_conditions(request.query, request.alternative_slot))
         explicit_slots = {condition.slot for condition in conditions
                           if condition.slot is not None and not condition.preferred
                           and not (condition.kind == "type" and condition.exclude)}
         if not scope:
+            if request.alternative_slot is not None and request.alternative_slot not in slots:
+                slots.append(request.alternative_slot)
             slots.extend(slot for slot in CATEGORIES if slot in explicit_slots and slot not in slots)
         by_id = {item.id: item for item in items}
         if len(by_id) != len(items):
             raise ValueError("Store returned duplicate IDs within one user's snapshot")
         if request.anchor_item_id is not None and request.anchor_item_id not in by_id:
             raise ValueError("anchor_item_id is not present in this user's wardrobe")
+        if (request.alternative_slot is not None and request.anchor_item_id is not None
+                and by_id[request.anchor_item_id].category != request.alternative_slot):
+            raise ValueError("anchor_item_id is not in the accepted alternative slot")
         pool = [item for item in items if item.category == scope.target] if scope else items
         allowed = {item.id: item for item in pool if not item_violations(item, request, context, conditions=conditions)}
         attribute_blocked_slots = [slot for slot in slots if not any(i.category == slot for i in allowed.values())
@@ -332,6 +338,7 @@ class RetrievalEngine:
             candidates_by_slot=candidates_by_slot, required_slots=slots, missing_slots=missing,
             context=context, anchor_item_id=request.anchor_item_id,
             exclude_colors=request.exclude_colors, exclude_materials=request.exclude_materials,
+            alternative_slot=request.alternative_slot,
             attribute_blocked_slots=attribute_blocked_slots,
             warnings=list(dict.fromkeys(warnings)), timings_ms=timings,
             wardrobe_revision=revision, model_fingerprint=model_fingerprint,

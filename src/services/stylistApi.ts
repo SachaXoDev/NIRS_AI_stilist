@@ -1,4 +1,4 @@
-import type { WardrobeItem, OutfitLook, ClothingCategory, RetrievalResult, StylistHistoryMessage } from '../types';
+import type { WardrobeItem, OutfitLook, ClothingCategory, OutfitAlternative, RetrievalResult, StylistHistoryMessage, ReplyLanguage, ChatAction, StylistStage } from '../types';
 import { INITIAL_WARDROBE } from '../data/initialWardrobe';
 import { getCurrentUser } from './authService';
 import { BACKEND_URL, USE_REAL_BACKEND } from './backendConfig';
@@ -23,25 +23,64 @@ const OFFLINE_NOTE =
 interface StylistResponse {
   text: string;
   suggestedOutfit?: OutfitLook;
+  edit?: { operation: 'add' | 'replace' | 'remove' | 'restyle' };
   referencedItemIds?: string[];
+  outfitAlternative?: OutfitAlternative;
+  replyLanguage?: ReplyLanguage;
+  canSearchWardrobe?: boolean;
   // Необязательная диагностика бэкенда (см. spec/tech/architecture.md)
   source?: 'llm' | 'mock' | 'fallback' | 'rules' | 'none' | 'client-mock';
   missingSlots?: ClothingCategory[];
   warnings?: string[];
   timings?: Record<string, number>;
   retrieval?: RetrievalResult;
+  meta?: { llmProvider?: string; llmModel?: string; retriever?: string | null };
+}
+
+/** Ошибка, текст которой можно показать пользователю: сервер объяснил, что именно сломалось. */
+export class StylistError extends Error {}
+
+function describeFailure(body: string): string {
+  const text = body.trim();
+  if (!text) return '';
+  let detail: unknown;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && 'detail' in parsed) detail = parsed.detail;
+  } catch {
+    return text.slice(0, 300);
+  }
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => (item && typeof item === 'object' && 'msg' in item ? String(item.msg) : String(item)))
+      .join('; ')
+      .slice(0, 300);
+  }
+  return text.slice(0, 300);
 }
 
 interface StylistRequestOptions {
   signal?: AbortSignal;
   userId?: string;
   history?: StylistHistoryMessage[];
+  replyLanguage?: ReplyLanguage;
+  chatAction?: ChatAction;
+  offerToken?: string;
+  requireBackendOnFailure?: boolean;
+  onStage?: (stage: StylistStage) => void;
   onText?: (text: string) => void;
 }
 
-async function readStylistStream(res: Response, onText?: StylistRequestOptions['onText']): Promise<StylistResponse> {
+async function readStylistStream(res: Response, { onText, onStage }: StylistRequestOptions): Promise<StylistResponse> {
   if (!res.ok || !res.body || !res.headers.get('Content-Type')?.includes('text/event-stream')) {
-    throw new Error(`Invalid stylist stream (${res.status})`);
+    // Тело ошибки объясняет причину (422 — слишком длинный запрос, 503 — поиск недоступен).
+    const body = res.ok ? '' : await res.text().catch(() => '');
+    const reason = describeFailure(body);
+    throw new StylistError(
+      res.ok ? 'Сервер стилиста ответил не потоком.'
+        : `Сервер стилиста ответил ошибкой ${res.status}${reason ? `: ${reason}` : '.'}`,
+    );
   }
 
   const reader = res.body.getReader();
@@ -52,7 +91,7 @@ async function readStylistStream(res: Response, onText?: StylistRequestOptions['
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) throw new Error('Stylist stream ended before result');
+      if (done) throw new StylistError('Поток ответа стилиста оборвался до результата.');
       buffer += decoder.decode(value, { stream: true });
 
       // Network chunks need not end on an SSE frame or on a UTF-8 character.
@@ -61,11 +100,22 @@ async function readStylistStream(res: Response, onText?: StylistRequestOptions['
         const lines = buffer.slice(0, boundary.index).split(/\r?\n/);
         buffer = buffer.slice(boundary.index + boundary[0].length);
         const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+        if (event === 'status' && onStage) {
+          // Progress is advisory; ignore unknown/malformed updates without dropping the answer.
+          let status: { stage?: string; scope?: string } | undefined;
+          try {
+            status = JSON.parse(lines.filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).replace(/^ /, '')).join('\n'));
+          } catch { /* Ignore malformed progress frames. */ }
+          const stage = status?.stage;
+          if (stage === 'retrieval' || stage === 'validation') onStage(stage);
+          else if (stage === 'generation') onStage(status?.scope === 'conversation' ? 'conversation' : stage);
+        }
         if (event === 'delta' || event === 'result' || event === 'error') {
           const data = JSON.parse(lines.filter((line) => line.startsWith('data:'))
             .map((line) => line.slice(5).replace(/^ /, '')).join('\n'));
-          if (event === 'error') throw new Error(data.message || 'Stylist stream failed');
-          if (typeof data?.text !== 'string') throw new Error(`Invalid stylist ${event}`);
+          if (event === 'error') throw new StylistError(data.message || 'Сервер стилиста не смог собрать ответ.');
+          if (typeof data?.text !== 'string') throw new StylistError('Сервер стилиста прислал ответ неожиданного вида.');
           if (event === 'result') return data as StylistResponse;
           text += data.text;
           onText?.(text);
@@ -86,10 +136,16 @@ export async function askStylist(
   options: StylistRequestOptions = {},
 ): Promise<StylistResponse> {
   let backendFailed = false;
+  const lastTurn = options.history?.at(-1);
+  const needsServer = Boolean(options.chatAction || options.offerToken ||
+    (lastTurn?.sender === 'assistant' && lastTurn.outfitAlternative?.token));
+  options.signal?.throwIfAborted();
+  if (!USE_REAL_BACKEND && needsServer) throw new Error('This chat action requires the stylist backend');
 
   if (USE_REAL_BACKEND) {
     const timeout = AbortSignal.timeout(BACKEND_TIMEOUT_MS);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    let connected = false;
     try {
       const res = await fetch(`${BACKEND_URL}/api/recommend-outfit/stream`, {
         method: 'POST',
@@ -105,12 +161,23 @@ export async function askStylist(
           user_id: options.userId ?? getCurrentUser()?.id ?? 'anonymous',
           context,
           history: options.history,
+          reply_language: options.replyLanguage,
+          chat_action: options.chatAction,
+          offer_token: options.offerToken,
         }),
       });
-      return await readStylistStream(res, options.onText);
+      connected = true;
+      return await readStylistStream(res, options);
     } catch (err) {
       options.signal?.throwIfAborted();
       options.onText?.('');
+      // Причина сбоя видна пользователю: сервер не запущен, не ответил вовремя или оборвал поток.
+      const failure = err instanceof StylistError ? err : new StylistError(!connected
+        ? (timeout.aborted
+          ? `Сервер стилиста не ответил за ${Math.round(BACKEND_TIMEOUT_MS / 60000)} мин.`
+          : 'Не удалось связаться с сервером стилиста: проверьте, что бэкенд запущен.')
+        : 'Связь с сервером стилиста оборвалась до конца ответа.');
+      if (needsServer || options.requireBackendOnFailure) throw failure;
       backendFailed = true;
       console.warn('Real backend unavailable, falling back to client-side RAG simulator:', err);
     }

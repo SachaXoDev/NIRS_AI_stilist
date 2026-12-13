@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 
-from .query_attributes import Condition, attribute_violations, material_values, query_conditions
+from .query_attributes import Condition, attribute_violations, material_values, outfit_conditions
 from .config import RAGConfig
 from .schemas import (
     Category, QueryContext, REQUIRED_SLOTS, RetrievalRequest, RetrievalResult,
@@ -86,7 +86,9 @@ def item_violations(
     actual_material = set(tokenize(" ".join(composition))) | material_values(" ".join(composition))
     if any(actual_material & (set(tokenize(material)) | material_values(material)) for material in materials):
         violations.append("excluded material")
-    violations.extend(attribute_violations(item, query_conditions(request.query) if conditions is None else conditions))
+    violations.extend(attribute_violations(
+        item, outfit_conditions(request.query, request.alternative_slot) if conditions is None else conditions,
+    ))
     facts = item.weather
     if facts is None:
         return violations
@@ -155,8 +157,9 @@ def validate_selection(selected_item_ids: Sequence[str], result: RetrievalResult
         require_outerwear="outerwear" in result.required_slots,
         exclude_colors=result.exclude_colors, exclude_materials=result.exclude_materials,
     )
+    conditions = outfit_conditions(result.query, result.alternative_slot)
     for item in selected:
-        for violation in item_violations(item, request, result.context):
+        for violation in item_violations(item, request, result.context, conditions=conditions):
             violations.append(f"{item.id}: {violation}")
     warnings = list(dict.fromkeys(result.warnings + weather_warnings(selected, result.context)))
     return SelectionValidation(

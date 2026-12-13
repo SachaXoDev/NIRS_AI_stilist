@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from app.schemas import WardrobeItem
+from app.schemas import Category, WardrobeItem
 
 SLOTS: tuple[str, ...] = ("tops", "bottoms", "shoes", "outerwear", "accessories")
 CORE_SLOTS: tuple[str, ...] = ("tops", "bottoms", "shoes")
@@ -50,6 +50,7 @@ class RetrievalQuery:
     query_image: str | None = None
     require_outerwear: bool = False
     temperature_c: int | None = None
+    alternative_slot: Category | None = None
 
 
 @dataclass

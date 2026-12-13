@@ -55,7 +55,9 @@ class OpenAICompatLLM:
         if self._outfit_schema and context is not None:
             payload["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {"name": "stylist_outfit", "schema": outfit_response_schema(context.outcome)},
+                "json_schema": {"name": "stylist_outfit", "schema": outfit_response_schema(
+                    context.outcome, include_comment=context.generate_comment,
+                )},
             }
         return payload
 

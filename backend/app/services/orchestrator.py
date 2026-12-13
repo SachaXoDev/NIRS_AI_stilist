@@ -12,7 +12,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import json
 import logging
+import re
+import secrets
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -32,41 +37,69 @@ from app.rag.base import (
 from app.schemas import (
     CATEGORY_LABELS_RU,
     CATEGORY_ORDER,
+    OutfitAlternative,
     OutfitLook,
     RecommendContext,
     RecommendRequest,
+    ReplyLanguage,
     RecommendResponse,
     ResponseMeta,
     RuntimeSettings,
     WardrobeItem,
 )
 from app.services.analysis import (
-    QueryAnalysis, analyze_query, is_outfit_query, is_outfit_revision, outfit_request_text, outfit_revision,
+    QueryAnalysis, accepted_outfit_alternative, accepts_alternative, analyze_query, is_actionable_advice,
+    is_generic_advice, is_outfit_query, is_outfit_retry, is_outfit_revision, latest_outfit_alternative,
+    outfit_request_text, outfit_revision,
     small_talk_reply, starts_new_topic,
 )
 from app.services.editing import (
     NOTHING_TO_EDIT_TEXT, LastCard, OutfitEditor, edit_comment, find_last_card, merge_context, restyle_edit,
 )
-from app.services.followup import FollowUp, classify_followup, followup_in_dialogue, refers_to_dialogue
-from app.services.llm.base import LLMClient, LLMError
+from app.services.followup import FollowUp, classify_followup, followup_in_dialogue, mentioned_garments
+from app.services.llm.base import LLMClient, LLMError, last_llm_use, record_llm_use
 from app.services.prompts import PromptContext, build_conversation_messages, build_messages, build_repair_messages
 from app.services.scoring import MATCH_SCORE_METHOD, match_score
-from app.services.streaming import JsonStringFieldExtractor
 from app.services.styling import styling_comment
 from app.services.suitability import (
     FROST_CRITICAL_SLOTS, frost_gap_text, is_severe_frost,
     running_unsuitable_reason, unsuitable_reason,
 )
+from app.services.textutils import normalize
 from app.services.validation import (
     MAX_TEXT_CHARS,
+    ConversationText,
     DraftParseError,
+    LanguageChange,
+    SlotReplacement,
+    parse_conversation,
     parse_draft,
+    wrong_reply_script,
 )
 from app.storage.app_store import DEMO_USER_ID, AppStore
 
 logger = logging.getLogger(__name__)
 
 RUNTIME_SETTINGS_KEY = "runtime_settings"
+CONVERSATION_ERROR = "Не удалось получить ответ стилиста. Попробуйте отправить вопрос ещё раз."
+LANGUAGE_ACK: dict[ReplyLanguage, str] = {
+    "ru": "Хорошо, буду отвечать по-русски.",
+    "en": "Sure, I’ll reply in English.",
+    "de": "Gern, ich antworte auf Deutsch.",
+    "fr": "Bien sûr, je répondrai en français.",
+    "es": "Claro, responderé en español.",
+    "it": "Certo, risponderò in italiano.",
+}
+LANGUAGE_ERROR: dict[ReplyLanguage, str] = {
+    "ru": CONVERSATION_ERROR,
+    "en": "I couldn’t prepare a reply. Please try again.",
+    "de": "Ich konnte keine Antwort vorbereiten. Bitte versuche es erneut.",
+    "fr": "Je n’ai pas pu préparer une réponse. Réessayez, s’il vous plaît.",
+    "es": "No pude preparar una respuesta. Inténtalo de nuevo.",
+    "it": "Non sono riuscita a preparare una risposta. Riprova.",
+}
+STALE_OFFER_TEXT = "Это предложение уже не актуально. Повторите или уточните запрос на подбор."
+DECLINED_OFFER_TEXT = "Хорошо, без замены. Исходные требования остаются в силе."
 EMPTY_WARDROBE_TEXT = (
     "В вашем гардеробе пока нет вещей. Добавьте хотя бы верх, низ и обувь — "
     "или загрузите базовую капсулу, и я соберу образ."
@@ -98,11 +131,19 @@ class _Prepared:
 
 @dataclass
 class _Conversation:
-    query: str
     messages: list[dict[str, str]]
+    text_retry_messages: list[dict[str, str]] | None
     runtime: RuntimeSettings
+    reply_language: ReplyLanguage | None
+    generic_advice: bool
+    offer_pending: bool
+    allow_cta: bool
+    actionable_advice: bool
     started: float
-    timings: dict[str, float] = field(default_factory=dict)
+    card: LastCard | None = None
+    edit_allowed: bool = False
+    unresolved_edit: bool = False
+    model_intent: bool = False
 
 
 @dataclass
@@ -110,16 +151,23 @@ class _Generation:
     items: list[WardrobeItem]
     attempts: int
     source: str
+    text: str = ""
 
 
 class StylistService:
     def __init__(
-        self, settings: Settings, store: AppStore, engine: RagEngine, llm: LLMClient
+        self, settings: Settings, store: AppStore, engine: RagEngine, llm: LLMClient,
+        *, conversation_llm: LLMClient | None = None, routing_llm: LLMClient | None = None,
     ) -> None:
         self._settings = settings
         self._store = store
         self._engine = engine
         self._llm = llm
+        self._conversation_llm = conversation_llm or llm
+        # Маршрутизацию намерений доверяем только основной модели: слабая запасная модель
+        # уводит подбор в текстовый совет, поэтому её ответ на этот вопрос не считается решением.
+        self._routing_llm = routing_llm or self._conversation_llm
+        self._offer_key = secrets.token_bytes(32)
 
     # --- настройки куратора -------------------------------------------------------
 
@@ -183,56 +231,103 @@ class StylistService:
             or self._detailed_selection(request.query)
         )
 
+    def _accepted_alternative(self, request: RecommendRequest) -> tuple[str, OutfitAlternative] | None:
+        if self._engine.name == "wardrobe_rag" and not (request.anchor_item_id or request.query_image or request.context):
+            if request.chat_action in {"accept_alternative", "decline_alternative"}:
+                offer = latest_outfit_alternative(request.history)
+                if offer and request.offer_token and request.offer_token == offer[1].token:
+                    return offer if self._valid_offer(request, *offer) else None
+                return None
+            if request.chat_action:
+                return None
+            accepted = accepted_outfit_alternative(request.query, request.history)
+            if accepted and self._valid_offer(request, *accepted):
+                return accepted
+        return None
+
+    def _declined_alternative(self, request: RecommendRequest) -> tuple[str, OutfitAlternative] | None:
+        if len(request.history) < 4 or not is_outfit_retry(request.query):
+            return None
+        user, reply = request.history[-2:]
+        if (user.sender != "user" or user.chat_action != "decline_alternative" or reply.sender != "assistant"
+                or reply.has_outfit or reply.item_ids or reply.outfit_alternative):
+            return None
+        candidate = latest_outfit_alternative(request.history, before=len(request.history) - 2)
+        if candidate and user.offer_token and user.offer_token == candidate[1].token:
+            return candidate if self._valid_offer(request, *candidate) else None
+        return None
+
+    def _offer_token(self, user_id: str, query: str, offer: OutfitAlternative) -> str:
+        payload = json.dumps([user_id, query, offer.model_dump(mode="json", exclude={"token"}, exclude_none=True)],
+                             ensure_ascii=False, sort_keys=True).encode()
+        nonce = offer.token[:16] if offer.token else secrets.token_hex(8)
+        return nonce + hmac.new(self._offer_key, nonce.encode() + payload, hashlib.sha256).hexdigest()[:48]
+
+    def _valid_offer(self, request: RecommendRequest, query: str, offer: OutfitAlternative) -> bool:
+        expected = self._offer_token(request.user_id or DEMO_USER_ID, query, offer)
+        return offer.token is not None and hmac.compare_digest(offer.token, expected)
+
     async def recommend(self, request: RecommendRequest) -> RecommendResponse:
-        prior_request = _last_outfit_request(request)
-        prepared = await self._prepare(request, prior_request)
+        prior_request, accepted = _last_outfit_request(request), self._accepted_alternative(request)
+        prepared = await self._prepare(request, prior_request, accepted)
         if isinstance(prepared, RecommendResponse):
             return prepared
         if isinstance(prepared, _Conversation):
-            return await self._answer_conversation(prepared)
+            response = await self._answer_conversation(prepared)
+            if isinstance(response, RecommendResponse):
+                return response
+            prepared = await self._model_search(request, prepared, response)
+            if isinstance(prepared, RecommendResponse):
+                return prepared
         generation = await self._generate(prepared)
         return self._build_response(prepared, generation)
 
     async def recommend_stream(self, request: RecommendRequest) -> AsyncIterator[StreamEvent]:
         """Диалог: status → delta* → result. Для подбора добавляется диагностика поиска."""
-        prior_request = _last_outfit_request(request)
-        if self._uses_wardrobe(request, prior_request):
+        prior_request, accepted = _last_outfit_request(request), self._accepted_alternative(request)
+        model_routing = self._route_with_model(request) and not is_outfit_retry(request.query)
+        follow_up = self._follow_up(request, find_last_card(request.history)) if model_routing else None
+        rules_edit = isinstance(follow_up, FollowUp) and follow_up.kind in ("add", "replace", "warmer", "cold_feedback")
+        if request.chat_action == "search_wardrobe" or (
+            request.chat_action != "decline_alternative"
+            and (accepted or (request.chat_action is None and (
+                rules_edit or (not model_routing and self._uses_wardrobe(request, prior_request))
+            )))
+        ):
             yield "status", {"stage": "retrieval"}
-        prepared = await self._prepare(request, prior_request)
+        prepared = await self._prepare(request, prior_request, accepted)
+        if isinstance(prepared, _Conversation):
+            yield "status", {"stage": "generation", "scope": "conversation"}
+            response = await self._answer_conversation(prepared)
+            if isinstance(response, RecommendResponse):
+                yield "delta", {"text": response.text}
+                yield "result", _dump(response)
+                return
+            yield "status", {"stage": "retrieval"}
+            prepared = await self._model_search(request, prepared, response)
         if isinstance(prepared, RecommendResponse):
+            if "retrievalMs" in prepared.timings and prepared.retrieval is not None:
+                yield "retrieval", prepared.retrieval
             yield "delta", {"text": prepared.text}
             yield "result", _dump(prepared)
             return
 
-        outfit = isinstance(prepared, _Prepared)
-        if outfit:
-            yield "retrieval", _retrieval_payload(prepared.ctx.outcome, full=prepared.debug)
-        yield "status", {"stage": "generation"}
+        yield "retrieval", _retrieval_payload(prepared.ctx.outcome, full=prepared.debug)
+        yield "status", {"stage": "generation", "scope": "outfit"}
 
         raw_parts: list[str] = []
-        extractor = JsonStringFieldExtractor("text")
         stream_error: str | None = None
         llm_started = time.perf_counter()
         try:
             async for chunk in self._llm.stream(
-                prepared.messages, context=prepared.ctx if outfit else None,
+                prepared.messages, context=prepared.ctx,
                 temperature=prepared.runtime.temperature,
             ):
                 raw_parts.append(chunk)
-                if not outfit and (delta := extractor.feed(chunk)):
-                    prepared.timings.setdefault("llmFirstTextMs", _ms_since(llm_started))
-                    yield "delta", {"text": delta}
         except LLMError as exc:
             stream_error = str(exc)
             logger.warning("LLM stream failed: %s", exc)
         prepared.timings["llmMs"] = _ms_since(llm_started)
-
-        if isinstance(prepared, _Conversation):
-            response = await self._answer_conversation(
-                prepared, raw="".join(raw_parts), failed=stream_error is not None,
-            )
-            yield "result", _dump(response)
-            return
 
         yield "status", {"stage": "validation"}
         generation = await self._generate(
@@ -246,8 +341,10 @@ class StylistService:
 
     def _meta(
         self, *, attempts: int = 0, revision: str = "", occasion: str = "", searched: bool = True,
+        llm: LLMClient | None = None,
     ) -> ResponseMeta:
-        provider, model = self.llm_info
+        # Клиент с запасной моделью отмечает, кто ответил на самом деле; иначе — настроенная модель.
+        provider, model = last_llm_use() or ((llm.provider, llm.model) if llm else self.llm_info)
         return ResponseMeta(
             llm_provider=provider,
             llm_model=model,
@@ -258,36 +355,83 @@ class StylistService:
             match_score_method=MATCH_SCORE_METHOD if searched else "",
         )
 
+    def _route_with_model(self, request: RecommendRequest) -> bool:
+        return (self._settings.llm_intent_routing and self._conversation_llm.provider != "mock"
+                and not (request.context or request.anchor_item_id or request.query_image or request.mode))
+
     async def _prepare(
         self, request: RecommendRequest, prior_request: str | None,
+        accepted: tuple[str, OutfitAlternative] | None,
     ) -> _Prepared | _Conversation | RecommendResponse:
         started = time.perf_counter()
         runtime = self.get_runtime_settings()
+        if request.chat_action == "search_wardrobe":
+            return await self._search(request, request.query, request.context, runtime, started)
+        if request.chat_action and not accepted:
+            return RecommendResponse(text=STALE_OFFER_TEXT, source="rules", meta=self._meta(searched=False))
+        if request.chat_action == "decline_alternative":
+            return RecommendResponse(text=DECLINED_OFFER_TEXT, source="rules", meta=self._meta(searched=False))
+
+        if not accepted and is_generic_advice(request.query) and not self._uses_wardrobe(request, prior_request):
+            return self._conversation(request, runtime, started, model_intent=self._route_with_model(request))
+
         context = request.context
         effective_query = request.query
         if not (request.anchor_item_id or request.query_image or context):
+            if declined := self._declined_alternative(request):
+                query, offer = declined
+                return await self._search(request, query, offer.context, runtime, started)
             effective_query = outfit_request_text(request.query, request.history)
+            if is_outfit_retry(request.query):
+                latest = latest_outfit_alternative(request.history)
+                if latest and self._valid_offer(request, *latest):
+                    effective_query, offer = latest
+                    context = offer.context
+        alternative = None
+        if accepted:
+            effective_query, alternative = accepted
+            context = alternative.context
+            prior_request = None  # This continues the offer, not an older completed card.
 
         # Правка последней карточки или вопрос о ней — отдельная ветка: остальной образ не трогаем.
-        card = find_last_card(request.history)
-        follow_up = self._follow_up(request, card)
+        card = None if alternative else find_last_card(request.history)
+        model_routing = self._route_with_model(request) and not (accepted or is_outfit_retry(request.query))
+        follow_up = None if alternative else self._follow_up(request, card)
         if isinstance(follow_up, RecommendResponse):
             return follow_up
         if follow_up is not None and follow_up.kind == "restore":
             return await OutfitEditor(self).restore(request, card, started)
         if follow_up is not None and card is not None:
-            return await OutfitEditor(self).run(request, follow_up, card, runtime, started)
-
-        if not self._uses_wardrobe(request, prior_request):
-            # Самостоятельный вопрос уходит модели без истории: прошлый повод не просочится в ответ.
-            history = request.history if refers_to_dialogue(request.query) else []
-            return _Conversation(
-                query=request.query,
-                messages=build_conversation_messages(request.query, history, runtime.persona_prompt),
-                runtime=runtime,
-                started=started,
+            if follow_up.kind != "ask_item" or not model_routing:
+                return await OutfitEditor(self).run(request, follow_up, card, runtime, started)
+        if model_routing:
+            return self._conversation(
+                request, runtime, started, card=card, model_intent=True,
+                unresolved_edit=follow_up is not None and follow_up.kind == "ask_item",
             )
 
+        if not alternative and not self._uses_wardrobe(request, prior_request):
+            return self._conversation(request, runtime, started)
+
+        return await self._search(request, effective_query, context, runtime, started,
+                                  prior_request=prior_request, card=card, alternative=alternative)
+
+    async def _model_search(
+        self, request: RecommendRequest, conversation: _Conversation, decision: SlotReplacement | None,
+    ) -> _Prepared | RecommendResponse:
+        if decision is not None:
+            assert conversation.card is not None
+            return await OutfitEditor(self).run(
+                request, FollowUp(kind="replace", slot=decision.slot, operation="replace"),
+                conversation.card, conversation.runtime, conversation.started, model_replacement=decision.replacement or "",
+            )
+        return await self._search(request, request.query, request.context, conversation.runtime, conversation.started)
+
+    async def _search(
+        self, request: RecommendRequest, effective_query: str, context: RecommendContext | None,
+        runtime: RuntimeSettings, started: float, *, prior_request: str | None = None,
+        card: LastCard | None = None, alternative: OutfitAlternative | None = None,
+    ) -> _Prepared | RecommendResponse:
         occasion, warmer = outfit_revision(request.query, prior_request)
         if occasion and not (context and context.occasion):
             context = (context or RecommendContext()).model_copy(update={"occasion": occasion})
@@ -295,6 +439,31 @@ class StylistService:
         timings: dict[str, float] = {}
         warnings: list[str] = []
         user_id, items, exclude = await self.load_wardrobe(request, timings, warnings)
+        analysis = analyze_query(effective_query, context, items)
+        if prior_request and card is not None and not starts_new_topic(request.query) and not request.query_image:
+            analysis = merge_context(request.model_copy(update={"context": context}), card, items)
+        elif prior_request and analysis.temperature_c is None:
+            analysis.temperature_c = analyze_query(prior_request).temperature_c
+        unsuitable = {item.id: reason for item in items if (reason := unsuitable_reason(item, analysis))}
+
+        def alternative_unavailable() -> RecommendResponse:
+            assert alternative is not None
+            return RecommendResponse(
+                text="Предложенная вещь больше недоступна или не подходит под условия. "
+                     "Укажите другую замену или повторите исходный запрос.",
+                missing_slots=[alternative.slot], warnings=_unique(warnings),
+                timings={**timings, "totalMs": _ms_since(started)},
+                meta=self._meta(occasion=analysis.occasion_label, searched=False),
+            )
+
+        if alternative:
+            from wardrobe_rag.query_attributes import query_conditions, required_type_in_slot
+
+            if not any(required_type_in_slot(c, alternative.slot) for c in query_conditions(effective_query)):
+                return alternative_unavailable()
+            if not any(item.id == alternative.item_id and item.category == alternative.slot
+                       and item.id not in unsuitable and item.id not in exclude for item in items):
+                return alternative_unavailable()
 
         if not items:
             timings["totalMs"] = _ms_since(started)
@@ -307,17 +476,13 @@ class StylistService:
                 meta=self._meta(),
             )
 
-        analysis = analyze_query(effective_query, context, items)
-        if prior_request and card is not None and not starts_new_topic(request.query) and not request.query_image:
-            analysis = merge_context(request.model_copy(update={"context": context}), card, items)
-        elif prior_request and analysis.temperature_c is None:
-            analysis.temperature_c = analyze_query(prior_request).temperature_c
         known_ids = {item.id for item in items}
-        anchor = request.anchor_item_id or next(iter(analysis.anchor_item_ids), None)
+        anchor = alternative.item_id if alternative else request.anchor_item_id or next(iter(analysis.anchor_item_ids), None)
         if anchor is not None and anchor not in known_ids:
+            if alternative:
+                return alternative_unavailable()
             warnings.append(f"Якорной вещи {anchor} нет в гардеробе — подбор без неё")
             anchor = None
-        unsuitable = {item.id: reason for item in items if (reason := unsuitable_reason(item, analysis))}
         if anchor in unsuitable:
             warnings.append(f"Якорная вещь {anchor} не подходит: {unsuitable[anchor]}. Подбор без неё.")
             anchor = None
@@ -338,6 +503,7 @@ class StylistService:
             weather=context.weather if context else None,
             vibe=context.vibe if context else None,
             anchor_item_id=anchor,
+            alternative_slot=alternative.slot if alternative else None,
             exclude_item_ids=exclude,
             query_image=request.query_image,
             require_outerwear=warmer,
@@ -347,6 +513,8 @@ class StylistService:
         try:
             outcome = await asyncio.to_thread(self._engine.retrieve, query)
         except AnchorRejected as exc:
+            if alternative:
+                return alternative_unavailable()
             warnings.append(
                 f"Якорная вещь {anchor} не подходит под ограничения запроса (например, по погоде), "
                 f"подбор выполнен без неё: {exc}"
@@ -371,9 +539,19 @@ class StylistService:
             if assembly is not None:
                 warnings.extend(assembly.violations)
             timings["totalMs"] = _ms_since(started)
+            eligible = [item for item in items if item.id not in exclude]
+            gap, replacement = _missing_requested_types(outcome, missing, eligible) if not alternative else ("", None)
+            offer = None
+            if replacement:
+                offer = OutfitAlternative(
+                    item_id=replacement.id, slot=replacement.category, context=context,
+                    query=effective_query if request.chat_action == "search_wardrobe" or effective_query != request.query else None,
+                )
+                offer.token = self._offer_token(user_id, effective_query, offer)
             return RecommendResponse(
-                text=_incomplete_text(missing, outcome, items=[item for item in items if item.id not in exclude],
-                                      unsuitable_slots={item.category for item in items if item.id in unsuitable}),
+                text=gap or _incomplete_text(missing, outcome,
+                                             unsuitable_slots={item.category for item in items if item.id in unsuitable}),
+                outfit_alternative=offer,
                 source="none",
                 missing_slots=missing,
                 warnings=_unique(warnings),
@@ -388,6 +566,7 @@ class StylistService:
             outcome=outcome,
             assembly=assembly,
             history=request.history,
+            generate_comment=self._settings.llm_intent_routing and self._llm.provider != "mock",
         )
         previous = None
         if prior_request and card is not None:
@@ -456,50 +635,152 @@ class StylistService:
             items = [item for item in items if item.id in wanted]
         return user_id, items, exclude
 
-    async def _answer_conversation(
-        self, prepared: _Conversation, *, raw: str | None = None, failed: bool = False,
-    ) -> RecommendResponse:
-        if raw is None:
-            llm_started = time.perf_counter()
-            try:
-                raw = await self._llm.complete(
-                    prepared.messages, context=None, temperature=prepared.runtime.temperature,
-                )
-            except LLMError as exc:
-                logger.warning("Conversation LLM failed: %s", exc)
-                failed = True
-            prepared.timings["llmMs"] = _ms_since(llm_started)
+    def _conversation(
+        self, request: RecommendRequest, runtime: RuntimeSettings, started: float,
+        *, card: LastCard | None = None, model_intent: bool = False,
+        unresolved_edit: bool = False,
+    ) -> _Conversation:
+        last = request.history[-1] if request.history else None
+        advice = is_generic_advice(request.query)
+        new_topic = starts_new_topic(request.query) and not is_outfit_retry(request.query)
+        pending = (not new_topic and bool(last and last.sender == "assistant" and last.outfit_alternative)) or (
+            accepts_alternative(request.query) and any(turn.outfit_alternative for turn in request.history)
+        )
+        edit_allowed = bool(model_intent and card and card.index == len(request.history) - 1
+                            and not (advice or pending or new_topic))
 
-        text = ""
-        if raw and not failed:
-            try:
-                text = parse_draft(raw).text[:MAX_TEXT_CHARS]
-            except DraftParseError:
-                logger.warning("Conversation LLM returned an invalid reply")
-        source = "mock" if self._llm.provider == "mock" else "llm"
-        warnings = []
+        def messages(*, text_only: bool = False) -> list[dict[str, str]]:
+            return build_conversation_messages(
+                request.query, request.history, runtime.persona_prompt, reply_language=request.reply_language,
+                search_allowed=not (advice or pending or unresolved_edit), text_only=text_only,
+                model_intent=model_intent, edit_allowed=edit_allowed, model_name=self._conversation_llm.model,
+            )
+        return _Conversation(
+            messages=messages(),
+            text_retry_messages=messages(text_only=True) if advice or request.reply_language else None,
+            reply_language=request.reply_language, generic_advice=advice,
+            runtime=runtime, started=started, offer_pending=pending,
+            allow_cta=not (pending or unresolved_edit) and not small_talk_reply(request.query)
+            and not accepts_alternative(request.query),
+            actionable_advice=is_actionable_advice(request.query),
+            card=card, edit_allowed=edit_allowed,
+            unresolved_edit=unresolved_edit,
+            model_intent=model_intent,
+        )
+
+    @staticmethod
+    def _rules_allow_search(prepared: _Conversation) -> bool:
+        """Без модели запрос считается подбором, только если он действительно про образ."""
+        query = prepared.messages[-1]["content"] if prepared.messages else ""
+        return is_outfit_query(query) and not (prepared.offer_pending or prepared.unresolved_edit)
+
+    async def _first_decision(self, prepared: _Conversation) -> str | None:
+        """Сырой ответ модели на разговорный запрос; None — подбираем образ по правилам."""
+        decision_llm = self._routing_llm if prepared.model_intent else self._conversation_llm
+        record_llm_use(decision_llm.provider, decision_llm.model)
+        try:
+            return await decision_llm.complete(
+                prepared.messages, context=None, temperature=prepared.runtime.temperature,
+            )
+        except LLMError as exc:
+            if prepared.model_intent and self._rules_allow_search(prepared):
+                logger.warning("Маршрутизация намерений недоступна (%s); подбираем образ по правилам", exc)
+                return None
+            if decision_llm is self._conversation_llm:
+                raise
+            logger.warning("Маршрутизация намерений недоступна (%s); отвечает запасная модель", exc)
+            return await self._conversation_llm.complete(
+                prepared.messages, context=None, temperature=prepared.runtime.temperature,
+            )
+
+    async def _answer_conversation(self, prepared: _Conversation) -> RecommendResponse | SlotReplacement | None:
+        """Return a reply, a checked edit intent, or an argument-free request to search."""
+        llm_started = time.perf_counter()
+        warnings: list[str] = []
+        source = "mock" if self._conversation_llm.provider == "mock" else "llm"
+        attempts = 1
+        language = None
+        cta = False
+        try:
+            raw = await self._first_decision(prepared)
+            if raw is None:
+                return None
+            decision = parse_conversation(raw)
+            wrong_script = isinstance(decision, ConversationText) and source == "llm" and (
+                wrong_reply_script(decision.text, prepared.reply_language)
+            )
+            if wrong_script or (decision is None and prepared.generic_advice):
+                assert prepared.text_retry_messages is not None
+                attempts += 1
+                raw = await self._conversation_llm.complete(
+                    prepared.text_retry_messages, context=None, temperature=prepared.runtime.temperature,
+                )
+                decision = parse_conversation(raw)
+                if not isinstance(decision, ConversationText):
+                    raise DraftParseError("Ожидался только текстовый ответ")
+                if wrong_reply_script(decision.text, prepared.reply_language):
+                    raise DraftParseError("Письменность ответа не соответствует выбранному языку")
+            if isinstance(decision, LanguageChange):
+                language = decision.language
+                text, source = LANGUAGE_ACK[language], "rules"
+            elif isinstance(decision, ConversationText):
+                text = decision.text
+                cta = prepared.allow_cta and (
+                    prepared.actionable_advice if decision.can_search_wardrobe is None else decision.can_search_wardrobe
+                )
+            elif isinstance(decision, SlotReplacement):
+                query = normalize(prepared.messages[-1]["content"])
+                phrase = normalize(decision.replacement or "")
+                if not prepared.edit_allowed or (phrase and not re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", query)):
+                    raise DraftParseError("Правка не соответствует текущей реплике или карточке")
+                if phrase:
+                    if self._engine.name != "wardrobe_rag":
+                        raise DraftParseError("Движок не поддерживает проверку условий замены")
+                    from wardrobe_rag.query_attributes import query_conditions
+
+                    conditions = query_conditions(f"замени на {phrase}", decision.slot)
+                    if not any(c.slot == decision.slot and not c.preferred and not c.exclude for c in conditions):
+                        text = "Уточните, на какой тип вещи заменить текущую."
+                        source = "rules"
+                    else:
+                        return decision
+                elif mentioned_garments(query):
+                    text = "Уточните, какая именно вещь нужна взамен."
+                    source = "rules"
+                else:
+                    return decision
+            elif prepared.offer_pending:
+                text = "Подтвердите актуальное предложение или уточните новый запрос на подбор."
+                source = "rules"
+            elif prepared.unresolved_edit:
+                text = "Уточните, какую вещь изменить в текущем образе и на что её заменить."
+                source = "rules"
+            else:
+                return None
+        except (LLMError, DraftParseError) as exc:
+            logger.warning("Conversation LLM failed: %s", exc)
+            text = ""
         if not text:
             source = "fallback"
             warnings.append("Языковая модель не вернула ответ на разговорный запрос")
-            text = small_talk_reply(prepared.query) or (
-                "Не удалось получить ответ стилиста. Попробуйте отправить вопрос ещё раз."
-            )
+            text = LANGUAGE_ERROR[prepared.reply_language] if prepared.reply_language else CONVERSATION_ERROR
         return RecommendResponse(
             text=text, source=source, warnings=warnings,
-            timings={**prepared.timings, "totalMs": _ms_since(prepared.started)},
-            meta=self._meta(attempts=1, searched=False),
+            reply_language=language, can_search_wardrobe=cta,
+            timings={"llmMs": _ms_since(llm_started), "totalMs": _ms_since(prepared.started)},
+            meta=self._meta(attempts=attempts, searched=False, llm=self._conversation_llm),
         )
 
     async def _review(
         self, raw: str, ctx: PromptContext
-    ) -> tuple[list[WardrobeItem], list[str]]:
+    ) -> tuple[list[WardrobeItem], list[str], str]:
         """Разобрать ответ LLM и проверить выбранные id движком поиска."""
         try:
             draft = parse_draft(raw)
         except DraftParseError as exc:
-            return [], [str(exc)]
+            return [], [str(exc)], ""
         if draft.outfit is None or not draft.outfit.item_ids:
-            return [], ["выбери вещи в outfit.item_ids"]
+            return [], ["выбери вещи в outfit.item_ids"], ""
         check = await asyncio.to_thread(
             self._engine.validate_selection, draft.outfit.item_ids, ctx.outcome
         )
@@ -513,7 +794,7 @@ class StylistService:
             errors.append(
                 "в образе не заполнены обязательные слоты: " + ", ".join(check.missing_slots)
             )
-        return check.items, errors
+        return check.items, errors, draft.text[:MAX_TEXT_CHARS] if ctx.generate_comment and not errors else ""
 
     async def _generate(
         self,
@@ -545,10 +826,10 @@ class StylistService:
                         logger.warning("LLM call failed: %s", exc)
                         llm_down = True
                         break
-                items, errors = await self._review(raw, ctx)
+                items, errors, text = await self._review(raw, ctx)
                 if not errors:
                     source = "mock" if provider == "mock" else "llm"
-                    return _Generation(_sort_items(items), attempts, source)
+                    return _Generation(_sort_items(items), attempts, source, text)
                 logger.info("LLM draft rejected (attempt %d): %s", attempts, errors)
                 messages = build_repair_messages(prepared.messages, raw, errors)
                 raw = None
@@ -589,7 +870,7 @@ class StylistService:
         items = [with_image(item) for item in generation.items]
         edit = restyle_edit(prepared.previous, items) if prepared.previous is not None else None
         text = (edit_comment(prepared.previous, items, edit) if prepared.previous is not None and edit is not None
-                else styling_comment(items, ctx.analysis))
+                else generation.text or styling_comment(items, ctx.analysis))
         outfit = OutfitLook(
             id=f"outfit-{uuid.uuid4().hex[:12]}",
             title=f"Образ · {ctx.analysis.occasion_label}",
@@ -625,9 +906,11 @@ def _activity_errors(items: list[WardrobeItem], analysis: QueryAnalysis) -> list
     return [f"{item.title}: {reason}" for item in items if (reason := running_unsuitable_reason(item, analysis))]
 
 
-def _missing_requested_types(outcome: RetrievalOutcome, missing: list[str], items: list[WardrobeItem]) -> str:
+def _missing_requested_types(
+    outcome: RetrievalOutcome, missing: list[str], items: list[WardrobeItem],
+) -> tuple[str, WardrobeItem | None]:
     if outcome.engine != "wardrobe_rag":
-        return ""
+        return "", None
     from wardrobe_rag.constraints import item_violations
     from wardrobe_rag.query_attributes import attribute_violations, query_conditions
     from wardrobe_rag.schemas import QueryContext, RetrievalRequest, WardrobeItem as IndexedItem
@@ -636,11 +919,11 @@ def _missing_requested_types(outcome: RetrievalOutcome, missing: list[str], item
     requested = tuple(c for c in conditions if c.kind == "type" and c.slot in missing
                       and not c.preferred and not c.exclude)
     if not requested:
-        return ""
+        return "", None
     labels = "; ".join(dict.fromkeys(" или ".join((c.value, *c.alternatives)) for c in requested))
     text = f"В гардеробе не нашла вещей под требование: {labels}."
     slots = {c.slot for c in requested}
-    if len(missing) == len(slots) == 1:
+    if len(missing) == len(slots) == 1 and outcome.anchor_item_id is None:
         other = tuple(c for c in conditions if c not in requested)
         context = QueryContext.model_validate(outcome.context)
         request = RetrievalRequest(user_id=outcome.user_id, query=outcome.query, context=context)
@@ -649,12 +932,12 @@ def _missing_requested_types(outcome: RetrievalOutcome, missing: list[str], item
                 continue
             indexed = IndexedItem.model_validate(item.model_dump(by_alias=True))
             if attribute_violations(indexed, requested) and not item_violations(indexed, request, context, conditions=other):
-                return f"{text} Хотите собрать образ с другой вещью из гардероба: «{item.title}»?"
-    return f"{text} Добавьте подходящую вещь или скажите, чем её можно заменить."
+                return f"{text} Хотите собрать образ с другой вещью из гардероба: «{item.title}»?", item
+    return f"{text} Добавьте подходящую вещь или скажите, чем её можно заменить.", None
 
 
 def _incomplete_text(
-    missing: list[str], outcome: RetrievalOutcome, *, items: list[WardrobeItem], unsuitable_slots: set[str],
+    missing: list[str], outcome: RetrievalOutcome, *, unsuitable_slots: set[str],
 ) -> str:
     if not missing:
         return (
@@ -662,8 +945,6 @@ def _incomplete_text(
             "Попробуйте уточнить условия или добавить вещи."
         )
     labels = ", ".join(CATEGORY_LABELS_RU[slot] for slot in missing)
-    if requirement_gap := _missing_requested_types(outcome, missing, items):
-        return requirement_gap
     if set(missing) & set(outcome.diagnostics.get("attribute_blocked_slots", [])):
         return (f"Не могу подтвердить, что вещи в этих категориях подходят под условия запроса: {labels}. "
                 "Проверьте характеристики в гардеробе или уточните, какое условие можно смягчить.")
