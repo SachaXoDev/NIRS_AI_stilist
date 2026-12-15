@@ -104,3 +104,9 @@ def test_photo_endpoint_keeps_the_503_without_any_recognizer(client):
     _photo().save(photo, format="PNG")
     response = client.post(PATH, headers={"Content-Type": "image/png"}, content=photo.getvalue())
     assert response.status_code == 503
+
+
+def test_vision_reports_one_piece_separately():
+    from app.services.photo_recognition import UnsupportedPhoto
+
+    assert _suggestion('{"unsupported_kind":"one_piece"}') is UnsupportedPhoto.ONE_PIECE

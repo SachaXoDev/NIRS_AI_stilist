@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from enum import Enum
 from typing import Any
 
 from app.schemas import Category, PhotoSuggestion
@@ -9,6 +10,13 @@ from app.schemas import Category, PhotoSuggestion
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_SIDE = 1600
 PHOTO_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
+
+class UnsupportedPhoto(Enum):
+    ONE_PIECE = "one_piece"
+
+
+_ONE_PIECE_LABEL = "a dress, jumpsuit or one-piece garment"
+
 
 # A short vocabulary, not a catalog lookup. Labels describe visible types only.
 _TYPES: tuple[tuple[Category | None, str, str], ...] = (
@@ -30,7 +38,7 @@ _TYPES: tuple[tuple[Category | None, str, str], ...] = (
     ("accessories", "Ремень", "a clothing belt"),
     ("accessories", "Головной убор", "hat or cap"),
     (None, "", "a person wearing a whole outfit with several garments"),
-    (None, "", "a dress, jumpsuit or one-piece garment"),  # no corresponding wardrobe slot
+    (None, "", _ONE_PIECE_LABEL),
     (None, "", "an animal, a pet or a face"),
     (None, "", "a room, landscape, food or vehicle"),
     (None, "", "a document, screenshot, or an indistinct abstract image"),
@@ -85,14 +93,30 @@ class PhotoRecognizer:
         self._type_vectors = None
         self._color_vectors: dict[str, Any] = {}
 
-    def suggest(self, image: Any) -> PhotoSuggestion | None:
+    def classify(self, image: Any) -> tuple[Any, Any, int]:
         if self._type_vectors is None:
             self._type_vectors = self._embedder.encode_visual_text([
                 f"A photo of {label}." for _, _, label in _TYPES
             ])
         vector = self._embedder.encode_images([image])[0]
         scores = self._type_vectors @ vector
-        best = int(scores.argmax())
+        return vector, scores, int(scores.argmax())
+
+    def search_signature(self, image: Any) -> tuple[Any, Category, bool] | None:
+        vector, scores, best = self.classify(image)
+        category, _, label = _TYPES[best]
+        if category is None or scores[best] < 0.19:
+            return None
+        if scores[best] - max(score for score, (slot, _, _) in zip(scores, _TYPES) if slot is None) < 0.018:
+            return None
+        return vector, category, label == "sneakers or trainers"
+
+    def suggest(self, image: Any) -> PhotoSuggestion | UnsupportedPhoto | None:
+        vector, scores, best = self.classify(image)
+        if _TYPES[best][2] == _ONE_PIECE_LABEL:
+            competing = max(score for index, score in enumerate(scores) if index != best)
+            if scores[best] >= 0.19 and scores[best] - competing >= 0.018:
+                return UnsupportedPhoto.ONE_PIECE
         category, title, label = _TYPES[best]
         competing = max(score for score, (other, _, _) in zip(scores, _TYPES) if other != category)
         # Heuristics on cosine similarity, not calibrated probabilities.

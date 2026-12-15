@@ -41,6 +41,7 @@ export interface WardrobeItem {
 }
 
 export interface WardrobeRecognitionResponse {
+  unsupported_kind?: 'one_piece';
   suggestion: {
     title: string | null;
     category: ClothingCategory | null;

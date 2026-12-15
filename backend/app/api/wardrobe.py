@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_service
 from app.rag.base import RagEngineError
+from app.services.photo_recognition import UnsupportedPhoto
 from app.schemas import PhotoRecognitionResponse, WardrobeItem, WardrobeResponse, WardrobeSyncRequest
 from app.services.label_ocr import read_text
 from app.services.orchestrator import StylistService
@@ -89,6 +90,8 @@ async def recognize_photo(request: Request, label_only: bool = False) -> PhotoRe
     except (RuntimeError, ValueError) as exc:
         logger.exception("Photo inference failed")
         raise HTTPException(status_code=503, detail="Не удалось запустить распознавание фото.") from exc
+    if suggestion is UnsupportedPhoto.ONE_PIECE:
+        return PhotoRecognitionResponse(suggestion=None, unsupported_kind="one_piece")
     if lines and (text_suggestion := await suggest_from_text(lines, request.app.state.product_reader)):
         if suggestion:
             update = text_suggestion.model_dump(exclude_none=True)

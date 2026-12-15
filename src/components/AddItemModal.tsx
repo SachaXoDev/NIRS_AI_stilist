@@ -99,6 +99,8 @@ const AddItemForm = ({ onClose, onAdd }: Omit<AddItemModalProps, 'isOpen'>) => {
       if (signal.aborted) return;
       if (!result) {
         setStatus({ state: 'offline', message: 'Распознавание недоступно.' });
+      } else if (result.unsupported_kind === 'one_piece') {
+        setStatus({ state: 'uncertain', message: 'Это платье или цельная вещь, для них в гардеробе нет места. Сфотографируйте верх и низ отдельно или добавьте вещь вручную' });
       } else if (!result.suggestion) {
         setStatus({ state: 'uncertain', message: labelOnly ? 'Не нашли характеристики.' : 'Не распознали вещь.' });
       } else {
