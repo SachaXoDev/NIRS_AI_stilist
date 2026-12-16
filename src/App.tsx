@@ -475,6 +475,7 @@ function MainApp() {
     thread: ChatThread,
     turn: ChatMessage,
     context?: { occasion?: string; weather?: string; vibe?: string },
+    queryImage?: string,
   ) => {
     const { id: threadId, messages: history, replyLanguage } = thread;
     const languageRevision = languageRevisions.current.get(threadId);
@@ -520,6 +521,7 @@ function MainApp() {
         signal: controller.signal,
         replyLanguage: isReplyLanguage(replyLanguage) ? replyLanguage : undefined,
         chatAction: turn.chatAction,
+        queryImage,
         offerToken: turn.offerToken,
         // The demo cannot tell whether a backend turn was advice, an edit, or a checked outfit request.
         requireBackendOnFailure: true,
@@ -546,6 +548,7 @@ function MainApp() {
         suggestedOutfit: response.suggestedOutfit,
         editedOutfit: Boolean(response.edit),
         referencedItemIds: response.referencedItemIds,
+        similarItemIds: queryImage ? response.referencedItemIds : undefined,
         outfitAlternative: response.outfitAlternative,
         canSearchWardrobe: response.canSearchWardrobe,
         diagnostics: {
@@ -577,6 +580,7 @@ function MainApp() {
     text: string,
     action?: { kind: ChatAction; responseId: string },
     context?: { occasion?: string; weather?: string; vibe?: string },
+    queryImage?: string,
   ) => {
     if (!activeThread || requestsRef.current.has(activeThread.id)) return;
     const { id: currentId, messages } = activeThread;
@@ -629,7 +633,7 @@ function MainApp() {
       ? { ...thread, updatedAt: timeStr, messages: [...thread.messages, userMsg] }
       : thread));
 
-    void requestReply(activeThread, userMsg, context);
+    void requestReply(activeThread, userMsg, context, queryImage);
   };
 
   const handleAddItem = (item: WardrobeItem) => {
@@ -798,7 +802,7 @@ function MainApp() {
                       replyLanguage={isReplyLanguage(activeThread.replyLanguage) ? activeThread.replyLanguage : undefined}
                       onReplyLanguageChange={handleReplyLanguageChange}
                       onChatAction={(kind, responseId, label) => handleSendMessage(label, { kind, responseId })}
-                      onSendMessage={(text, context) => handleSendMessage(text, undefined, context)}
+                      onSendMessage={(text, context, photo) => handleSendMessage(text, undefined, context, photo)}
                       onCreateNewChat={() => handleCreateNewThread()}
                       onSelectItem={(item) => setSelectedItem(item)}
                       showBackButton={true}

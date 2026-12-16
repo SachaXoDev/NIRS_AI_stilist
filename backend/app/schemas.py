@@ -274,12 +274,15 @@ class PhotoSuggestion(BaseModel):
 class PhotoRecognitionResponse(BaseModel):
     suggestion: PhotoSuggestion | None
     unsupported_kind: Literal["one_piece"] | None = None
+    message: str | None = None
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):
         data = handler(self)
         if self.unsupported_kind is None:
             data.pop("unsupported_kind", None)
+        if self.message is None:
+            data.pop("message", None)
         return data
 
 

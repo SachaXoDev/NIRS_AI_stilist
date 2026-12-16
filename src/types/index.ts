@@ -41,6 +41,7 @@ export interface WardrobeItem {
 }
 
 export interface WardrobeRecognitionResponse {
+  message?: string;
   unsupported_kind?: 'one_piece';
   suggestion: {
     title: string | null;
@@ -183,6 +184,7 @@ export interface ChatMessage {
   suggestedOutfit?: OutfitLook;
   editedOutfit?: boolean;
   referencedItemIds?: string[];
+  similarItemIds?: string[];
   outfitAlternative?: OutfitAlternative;
   canSearchWardrobe?: boolean;
   /** Кто собрал ответ и каким поиском — приходит из `source` и `meta` бэкенда. */

@@ -2,9 +2,10 @@ import { useState, useRef, useEffect, useMemo } from 'react';
 import { isReplyLanguage, REPLY_LANGUAGE_LABELS } from '../types';
 import type { ChatAction, ChatMessage, ChatThread, WardrobeItem, OutfitLook, ReplyLanguage, StylistStage } from '../types';
 import { OutfitCard } from './OutfitCard';
-import { Send, Menu } from 'lucide-react';
+import { Send, Menu, Paperclip } from 'lucide-react';
 import { WeatherPicker } from './WeatherPicker';
 import { getChatSuggestions } from '../services/chatSuggestions';
+import { prepareWardrobePhoto, WARDROBE_PHOTO_ACCEPT } from '../services/wardrobeRecognition';
 
 const STAGE_LABELS: Record<StylistStage, string> = {
   conversation: 'Стилист готовит совет…',
@@ -25,7 +26,7 @@ interface ChatAreaProps {
   replyLanguage?: ReplyLanguage;
   onReplyLanguageChange: (language: ReplyLanguage | undefined) => void;
   onChatAction: (action: ChatAction, responseId: string, label: string) => void;
-  onSendMessage: (text: string, context?: { weather?: string }) => void;
+  onSendMessage: (text: string, context?: { weather?: string }, queryImage?: string) => void;
   onCreateNewChat: () => void;
   onSelectItem: (item: WardrobeItem) => void;
   onOpenChatListModal?: () => void;
@@ -50,6 +51,23 @@ export const ChatArea = ({
   onToggleSaveOutfit,
 }: ChatAreaProps) => {
   const [inputText, setInputText] = useState('');
+  const [photo, setPhoto] = useState<string>();
+  const [photoError, setPhotoError] = useState('');
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
+  const photoInput = useRef<HTMLInputElement>(null);
+
+  const attachPhoto = async (file: File) => {
+    setPreparingPhoto(true);
+    setPhotoError('');
+    try {
+      const prepared = await prepareWardrobePhoto(file, AbortSignal.timeout(30_000), false);
+      setPhoto(prepared.preview);
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : 'Не удалось подготовить фото.');
+    } finally {
+      setPreparingPhoto(false);
+    }
+  };
   const weatherPromptRef = useRef('');
   const weatherContextRef = useRef('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -79,10 +97,12 @@ export const ChatArea = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim() || isLoading) return;
+    if ((!inputText.trim() && !photo) || isLoading || preparingPhoto) return;
     // Погода из панели уходит ещё и структурированным полем context.weather, а не только текстом.
     const weather = weatherContextRef.current.trim();
-    onSendMessage(inputText, weather ? { weather } : undefined);
+    onSendMessage(inputText.trim() || 'Найди похожие вещи по фото', weather ? { weather } : undefined, photo);
+    setPhoto(undefined);
+    setPhotoError('');
     weatherPromptRef.current = '';
     weatherContextRef.current = '';
     setInputText('');
@@ -152,6 +172,20 @@ export const ChatArea = ({
                 >
                   <p className="whitespace-pre-line leading-relaxed">{message.text}</p>
 
+                  {Boolean(message.similarItemIds?.length) && (
+                    <ul className="mt-2 space-y-1">
+                      {message.similarItemIds?.map((id) => {
+                        const item = wardrobe.find((entry) => entry.id === id);
+                        return item && (
+                          <li key={id}>
+                            <button type="button" className="underline" onClick={() => onSelectItem(item)}>
+                              {item.title}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                   {/* Generated Outfit */}
                   {message.suggestedOutfit && (
                     <OutfitCard
@@ -229,8 +263,24 @@ export const ChatArea = ({
             ))}
           </WeatherPicker>
 
+          {photoError && <p role="alert" className="mb-2 text-sm">{photoError}</p>}
+          {photo && (
+            <div className="mb-2 flex items-center gap-2">
+              <img src={photo} alt="Прикреплённое фото" className="h-14 w-14 object-cover" />
+              <button type="button" className="text-sm underline" onClick={() => setPhoto(undefined)}>Убрать фото</button>
+            </div>
+          )}
           {/* Form */}
           <form onSubmit={handleSubmit} className="relative flex items-center">
+            <input ref={photoInput} type="file" accept={WARDROBE_PHOTO_ACCEPT} hidden onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) void attachPhoto(file);
+            }} />
+            <button type="button" aria-label="Прикрепить фото" disabled={isLoading || preparingPhoto}
+              className="absolute left-2 p-1.5 disabled:opacity-30" onClick={() => photoInput.current?.click()}>
+              <Paperclip className="w-4 h-4" />
+            </button>
             <input
               ref={inputRef}
               type="text"
@@ -238,12 +288,12 @@ export const ChatArea = ({
               onChange={(e) => setInputText(e.target.value)}
               maxLength={2000}
               placeholder="Спросите стилиста (например: «С чем носить тренч?»)..."
-              className="w-full bg-[#FCFAF7] dark:bg-night-field border border-[#DFD9CF] dark:border-night-outline focus:border-[#1E1B18] dark:focus:border-night-accent px-4 py-3 pr-12 text-xs sm:text-sm text-[#1E1B18] dark:text-night-fg placeholder-[#8A8175] dark:placeholder-night-muted focus:outline-none transition-colors"
+              className="w-full bg-[#FCFAF7] dark:bg-night-field border border-[#DFD9CF] dark:border-night-outline focus:border-[#1E1B18] dark:focus:border-night-accent pl-10 py-3 pr-12 text-xs sm:text-sm text-[#1E1B18] dark:text-night-fg placeholder-[#8A8175] dark:placeholder-night-muted focus:outline-none transition-colors"
             />
             <button
               type="submit"
               aria-label="Отправить сообщение"
-              disabled={!inputText.trim() || isLoading}
+              disabled={(!inputText.trim() && !photo) || isLoading || preparingPhoto}
               className="absolute right-2 p-1.5 bg-[#1E1B18] dark:bg-night-accent text-[#F7F5F0] dark:text-night-ink hover:opacity-85 disabled:opacity-30 disabled:cursor-not-allowed transition-opacity"
             >
               <Send className="w-3.5 h-3.5" />

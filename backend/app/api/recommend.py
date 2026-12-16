@@ -5,7 +5,7 @@ import json
 import logging
 from typing import AsyncIterator
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_service
@@ -27,10 +27,10 @@ GENERIC_ERROR = "Не удалось получить ответ стилист�
     responses={503: {"description": "Поисковый движок не смог обработать запрос"}},
 )
 async def recommend_outfit(
-    payload: RecommendRequest, service: StylistService = Depends(get_service)
+    payload: RecommendRequest, request: Request, service: StylistService = Depends(get_service)
 ) -> RecommendResponse:
     try:
-        return await service.recommend(payload)
+        return await service.recommend(payload, vision=request.app.state.photo_vision)
     except RagEngineError as exc:
         logger.warning("RAG engine error: %s", exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -55,12 +55,12 @@ def _sse(event: str, data: dict) -> str:
     },
 )
 async def recommend_outfit_stream(
-    payload: RecommendRequest, service: StylistService = Depends(get_service)
+    payload: RecommendRequest, request: Request, service: StylistService = Depends(get_service)
 ) -> StreamingResponse:
     async def events() -> AsyncIterator[str]:
         # Заголовки ответа уже отправлены, поэтому об ошибке сообщаем событием.
         try:
-            async for event, data in service.recommend_stream(payload):
+            async for event, data in service.recommend_stream(payload, vision=request.app.state.photo_vision):
                 yield _sse(event, data)
         except RagEngineError as exc:
             logger.warning("RAG engine error: %s", exc)

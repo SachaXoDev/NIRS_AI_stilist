@@ -17,7 +17,6 @@ import httpx
 
 from app.config import Settings
 from app.schemas import Category, PhotoSuggestion
-from app.services.photo_recognition import UnsupportedPhoto
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +40,8 @@ color — one Russian colour word of the main item, e.g. «Чёрный», «Б�
 material — only «Деним», «Кожа» or «Трикотаж» when the photo makes it obvious; otherwise null.
 Never guess composition, brand or season.
 
-For a dress, jumpsuit or another one-piece garment return {"unsupported_kind":"one_piece"}.
 Return all four fields as null when the photo is not a single garment or accessory: a person in a
-full outfit with several items, an animal,
+full outfit with several items, a dress or jumpsuit, an animal,
 a room, a landscape, a document, a screenshot or anything indistinct."""
 
 
@@ -58,7 +56,7 @@ class PhotoVision:
         self._timeout = httpx.Timeout(timeout_s, connect=min(10.0, timeout_s))
         self._transport = transport
 
-    async def suggest(self, image: Any) -> PhotoSuggestion | UnsupportedPhoto | None:
+    async def suggest(self, image: Any, *, require_title: bool = True) -> PhotoSuggestion | None:
         try:
             payload = {
                 "model": self.model,
@@ -77,7 +75,7 @@ class PhotoVision:
                 response = await client.post(self._url, headers=self._headers, json=payload)
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
-            return _suggestion(content)
+            return _suggestion(content, require_title=require_title)
         except Exception as exc:  # распознавание не должно ронять запрос: вернём «не распознали»
             logger.warning("Vision photo recognition failed: %r", exc)
             return None
@@ -109,7 +107,7 @@ def _text(value: Any, limit: int) -> str | None:
     return cleaned[:limit] or None
 
 
-def _suggestion(content: Any) -> PhotoSuggestion | UnsupportedPhoto | None:
+def _suggestion(content: Any, *, require_title: bool = True) -> PhotoSuggestion | None:
     if not isinstance(content, str) or not content.strip():
         return None
     try:
@@ -118,12 +116,12 @@ def _suggestion(content: Any) -> PhotoSuggestion | UnsupportedPhoto | None:
         return None
     if not isinstance(data, dict):
         return None
-    if data.get("unsupported_kind") == UnsupportedPhoto.ONE_PIECE.value:
-        return UnsupportedPhoto.ONE_PIECE
+    if data.get("unsupported_kind") is not None:
+        return None
     category = data.get("category")
     title = _text(data.get("title"), MAX_TITLE)
     # Без типа вещи и категории suggestion не несёт пользы, а смешивать их из разных источников нельзя.
-    if category not in CATEGORIES or not title:
+    if category not in CATEGORIES or (require_title and not title):
         return None
     material = _text(data.get("material"), MAX_COLOR)
     return PhotoSuggestion(

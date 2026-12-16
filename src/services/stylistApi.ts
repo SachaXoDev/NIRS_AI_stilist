@@ -61,6 +61,7 @@ function describeFailure(body: string): string {
 }
 
 interface StylistRequestOptions {
+  queryImage?: string;
   signal?: AbortSignal;
   userId?: string;
   history?: StylistHistoryMessage[];
@@ -137,9 +138,12 @@ export async function askStylist(
 ): Promise<StylistResponse> {
   let backendFailed = false;
   const lastTurn = options.history?.at(-1);
-  const needsServer = Boolean(options.chatAction || options.offerToken ||
+  const needsServer = Boolean(options.queryImage || options.chatAction || options.offerToken ||
     (lastTurn?.sender === 'assistant' && lastTurn.outfitAlternative?.token));
   options.signal?.throwIfAborted();
+  if (!USE_REAL_BACKEND && options.queryImage) {
+    throw new StylistError('Поиск по фото доступен при подключении к серверу стилиста.');
+  }
   if (!USE_REAL_BACKEND && needsServer) throw new Error('This chat action requires the stylist backend');
 
   if (USE_REAL_BACKEND) {
@@ -153,6 +157,7 @@ export async function askStylist(
         signal,
         body: JSON.stringify({
           query: userQuery,
+          query_image: options.queryImage,
           // Гардероб живёт в localStorage, поэтому серверу нужен полный снимок вещей:
           // он синхронизирует его с индексом поиска и подбирает образ только из него.
           wardrobe,

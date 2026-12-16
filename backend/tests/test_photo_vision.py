@@ -106,7 +106,11 @@ def test_photo_endpoint_keeps_the_503_without_any_recognizer(client):
     assert response.status_code == 503
 
 
-def test_vision_reports_one_piece_separately():
-    from app.services.photo_recognition import UnsupportedPhoto
+def test_category_alone_is_sufficient_for_photo_search():
+    content = '{"category":"shoes"}'
+    assert _suggestion(content) is None
+    assert _suggestion(content, require_title=False).category == "shoes"
 
-    assert _suggestion('{"unsupported_kind":"one_piece"}') is UnsupportedPhoto.ONE_PIECE
+
+def test_vision_cannot_report_one_piece():
+    assert _suggestion('{"unsupported_kind":"one_piece"}') is None

@@ -102,7 +102,7 @@ const AddItemForm = ({ onClose, onAdd }: Omit<AddItemModalProps, 'isOpen'>) => {
       } else if (result.unsupported_kind === 'one_piece') {
         setStatus({ state: 'uncertain', message: 'Это платье или цельная вещь, для них в гардеробе нет места. Сфотографируйте верх и низ отдельно или добавьте вещь вручную' });
       } else if (!result.suggestion) {
-        setStatus({ state: 'uncertain', message: labelOnly ? 'Не нашли характеристики.' : 'Не распознали вещь.' });
+        setStatus({ state: 'uncertain', message: labelOnly ? 'Не нашли характеристики.' : (result.message ?? 'Не распознали вещь. Попробуйте другое фото или добавьте вещь вручную.') });
       } else {
         setResult(result.suggestion);
         setStatus({ state: 'success', message: '' });
