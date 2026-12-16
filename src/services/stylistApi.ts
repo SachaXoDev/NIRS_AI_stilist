@@ -1,7 +1,7 @@
 import type { WardrobeItem, OutfitLook, ClothingCategory, OutfitAlternative, RetrievalResult, StylistHistoryMessage, ReplyLanguage, ChatAction, StylistStage } from '../types';
 import { INITIAL_WARDROBE } from '../data/initialWardrobe';
-import { getCurrentUser } from './authService';
-import { BACKEND_URL, USE_REAL_BACKEND } from './backendConfig';
+import { USE_REAL_BACKEND } from './backendConfig';
+import { apiFetch } from './session';
 
 /**
  * Service representing the AI Stylist API.
@@ -151,7 +151,7 @@ export async function askStylist(
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     let connected = false;
     try {
-      const res = await fetch(`${BACKEND_URL}/api/recommend-outfit/stream`, {
+      const res = await apiFetch('/api/recommend-outfit/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         signal,
@@ -162,8 +162,7 @@ export async function askStylist(
           // он синхронизирует его с индексом поиска и подбирает образ только из него.
           wardrobe,
           wardrobe_ids: wardrobe.map((i) => i.id),
-          // Демо-идентификатор, не защищённая сессия: разделяет гардеробы пользователей.
-          user_id: options.userId ?? getCurrentUser()?.id ?? 'anonymous',
+          // Пользователя сервер берёт из пропуска (заголовок Authorization), а не из тела.
           context,
           history: options.history,
           reply_language: options.replyLanguage,
