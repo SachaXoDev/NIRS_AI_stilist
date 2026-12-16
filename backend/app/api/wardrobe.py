@@ -57,6 +57,34 @@ def base_capsule() -> list[WardrobeItem]:
     return load_base_capsule()
 
 
+async def _uploaded_photo(request: Request) -> Any:
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type not in PHOTO_FORMATS:
+        raise HTTPException(status_code=422, detail="Загрузите фото в формате JPEG, PNG или WebP.")
+    photo = bytearray()
+    async for chunk in request.stream():
+        if len(photo) + len(chunk) > MAX_PHOTO_BYTES:
+            raise HTTPException(status_code=413, detail="Размер фото не должен превышать 10 МБ.")
+        photo.extend(chunk)
+    return await run_in_threadpool(decode_photo, photo, media_type)
+
+
+@router.post("/similar", response_model=list[str], summary="Найти похожие вещи по фотографии")
+async def similar_photo(
+    request: Request, user_id: str = Query(min_length=1, max_length=200),
+    service: StylistService = Depends(get_service),
+) -> list[str]:
+    try:
+        image = await _uploaded_photo(request)
+        hits = await service.similar_photo(user_id, image, request.app.state.photo_vision)
+    except InvalidPhoto as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (RagEngineError, RuntimeError, ValueError) as exc:
+        logger.warning("Photo search failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Поиск по фото временно недоступен.") from exc
+    return [str(hit["id"]) for hit in hits]
+
+
 @router.post(
     "/recognize",
     response_model=PhotoRecognitionResponse,
@@ -70,16 +98,8 @@ async def recognize_photo(request: Request, label_only: bool = False) -> PhotoRe
     vision = request.app.state.photo_vision
     if recognizer is None and vision is None and not label_only:
         raise HTTPException(status_code=503, detail="Модель распознавания фото недоступна.")
-    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if media_type not in PHOTO_FORMATS:
-        raise HTTPException(status_code=422, detail="Загрузите фото в формате JPEG, PNG или WebP.")
-    photo = bytearray()
-    async for chunk in request.stream():
-        if len(photo) + len(chunk) > MAX_PHOTO_BYTES:
-            raise HTTPException(status_code=413, detail="Размер фото не должен превышать 10 МБ.")
-        photo.extend(chunk)
     try:
-        image = await run_in_threadpool(decode_photo, photo, media_type)
+        image = await _uploaded_photo(request)
         lines = await run_in_threadpool(read_text, image, dense=True) if label_only else await run_in_threadpool(read_text, image)
         suggestion = await run_in_threadpool(recognizer, image) if recognizer is not None and not label_only else None
         # CLIP отказался — спрашиваем vision-модель; она тоже умеет отказываться.
@@ -102,4 +122,8 @@ async def recognize_photo(request: Request, label_only: bool = False) -> PhotoRe
             suggestion = suggestion.model_copy(update=update)
         else:
             suggestion = text_suggestion
-    return PhotoRecognitionResponse(suggestion=suggestion)
+    return PhotoRecognitionResponse(
+        suggestion=suggestion,
+        message=None if suggestion is not None or label_only else
+        "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную.",
+    )

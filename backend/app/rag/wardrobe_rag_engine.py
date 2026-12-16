@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -24,8 +23,8 @@ from app.rag.base import (
     SlotOutcome,
     SlotQuery,
 )
-from app.schemas import PhotoSuggestion, WardrobeItem
-from app.services.photo_recognition import PhotoRecognizer, UnsupportedPhoto
+from app.schemas import Category, PhotoSuggestion, WardrobeItem
+from app.services.photo_recognition import SNEAKER_TITLE, PhotoRecognizer, UnsupportedPhoto
 
 logger = logging.getLogger(__name__)
 
@@ -56,26 +55,35 @@ class WardrobeRagEngine:
         with self._lock:
             return self._photo_recognizer.suggest(image)
 
-    def search_similar_photo(self, user_id: str, image: Any, *, limit: int = 5) -> list[dict[str, str | float]]:
-        """Search the current indexed wardrobe using a decoded, in-memory RGB image."""
-        if not 3 <= limit <= 5:
-            raise ValueError("Photo search limit must be between 3 and 5")
+    def photo_search_signature(self, image: Any) -> tuple[Any, Category | UnsupportedPhoto | None, bool]:
         prepared = image.copy()
         prepared.thumbnail((768, 768))
+        with self._lock:
+            return self._photo_recognizer.search_signature(prepared)
+
+    def search_similar_photo(self, user_id: str, image: Any, *, limit: int = 5) -> list[dict[str, str | float]]:
+        """Local search for callers without an external vision provider."""
+        if not 3 <= limit <= 5:
+            raise ValueError("Photo search limit must be between 3 and 5")
+        vector, category, sneakers = self.photo_search_signature(image)
+        if category is None or category is UnsupportedPhoto.ONE_PIECE:
+            return []
+        return self.rank_photo(user_id, vector, category, sneakers=sneakers, limit=limit)
+
+    def rank_photo(
+        self, user_id: str, vector: Any, category: Category, *, sneakers: bool = False,
+        limit: int = 5, allowed_ids: set[str] | None = None,
+    ) -> list[dict[str, str | float]]:
         store = self._service.retriever.store
         with self._lock, store.read_session():
-            signature = self._photo_recognizer.search_signature(prepared)
-            if signature is None:
-                return []
-            vector, category, sneakers = signature
             items = {item.id: item for item in store.get_items(user_id) if item.category == category}
             hits = store.query(channel="image", vector=vector, user_id=user_id, category=category,
-                               k=len(items) if sneakers else limit)
+                               k=len(items) if sneakers or allowed_ids is not None else limit)
+            if allowed_ids is not None:
+                hits = [hit for hit in hits if hit.item_id in allowed_ids]
             if sneakers:
                 hits.sort(key=lambda hit: (
-                    not re.search(r"\b(?:кроссов\w*|кед\w*|sneakers?|trainers?)\b",
-                                  items[hit.item_id].title, re.IGNORECASE),
-                    hit.distance, hit.item_id,
+                    not SNEAKER_TITLE.search(items[hit.item_id].title), hit.distance, hit.item_id,
                 ))
             return [{"id": hit.item_id, "score": max(-1.0, min(1.0, 1.0 - hit.distance))}
                     for hit in hits[:limit]]

@@ -61,6 +61,7 @@ def test_photo_recognition_abstains_when_category_scores_tie(make_client, rag_en
     response = client.post(PATH, headers={"Content-Type": "image/png"}, content=photo.getvalue())
     assert response.status_code == 200
     assert response.json()["suggestion"] is None
+    assert response.json()["message"]
 
 
 def test_photo_recognition_suggests_best_color_even_when_scores_are_close(make_client, rag_engine, monkeypatch):
@@ -351,3 +352,54 @@ def test_photo_search_ranks_sneakers_within_a_50_item_wardrobe(rag_engine, capsu
     for label in ("an animal", "a room", "screenshot"):
         rag_engine._photo_recognizer._type_vectors = None
         assert rag_engine.search_similar_photo("owner", photo) == []
+
+
+def test_similar_photo_routes_share_vision_fallback_and_return_ids(make_client, rag_engine, capsule, monkeypatch):
+    import base64
+
+    import numpy as np
+    from PIL import Image
+
+    from app.schemas import PhotoSuggestion
+    from app.storage.app_store import load_wardrobe_file
+
+    class Vision:
+        calls = 0
+
+        async def suggest(self, image, *, require_title):
+            assert not require_title
+            self.calls += 1
+            return PhotoSuggestion(category="shoes", title="Кроссовки")
+
+    wardrobe = capsule + load_wardrobe_file(Path(__file__).resolve().parents[2] / "rag/data/wardrobe_capsule_extra.json")
+    rag_engine.sync("owner", wardrobe)
+    vision = Vision()
+    monkeypatch.setattr(rag_engine, "photo_search_signature", lambda _: (np.ones(16), None, False))
+    client = make_client(engine=rag_engine)
+    client.app.state.photo_vision = vision
+    photo = BytesIO()
+    Image.new("RGB", (32, 32)).save(photo, format="PNG")
+    raw = photo.getvalue()
+    response = client.post("/api/wardrobe/similar?user_id=owner", headers={"Content-Type": "image/png"}, content=raw)
+    assert response.status_code == 200
+    ids = response.json()
+    assert len(ids) == 5
+    assert {item.id for item in wardrobe if item.category == "shoes"}.issuperset(ids)
+    data_url = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    payload = {"query": "Найди похожие", "user_id": "owner", "query_image": data_url}
+    stream = client.post("/api/recommend-outfit/stream", json=payload)
+    result = next(json.loads(frame.split("data: ", 1)[1]) for frame in stream.text.split("\n\n")
+                  if frame.startswith("event: result"))
+    assert result["referencedItemIds"] == ids
+    assert "suggestedOutfit" not in result
+    payload["wardrobe_ids"] = ids[-2:]
+    assert client.post("/api/recommend-outfit", json=payload).json()["referencedItemIds"] == ids[-2:]
+    assert vision.calls == 3
+
+    from app.services.photo_recognition import UnsupportedPhoto
+
+    monkeypatch.setattr(rag_engine, "photo_search_signature",
+                        lambda _: (np.ones(16), UnsupportedPhoto.ONE_PIECE, False))
+    assert client.post("/api/wardrobe/similar?user_id=owner",
+                       headers={"Content-Type": "image/png"}, content=raw).json() == []
+    assert vision.calls == 3

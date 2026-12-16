@@ -98,6 +98,7 @@ export async function recognizeWardrobePhoto(upload: Blob, signal: AbortSignal, 
     const { suggestion } = result;
     if (suggestion === null) return {
       suggestion: null,
+      ...('message' in result && typeof result.message === 'string' ? { message: result.message } : {}),
       ...('unsupported_kind' in result && result.unsupported_kind === 'one_piece'
         ? { unsupported_kind: 'one_piece' as const } : {}),
     };

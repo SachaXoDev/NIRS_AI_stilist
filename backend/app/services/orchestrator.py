@@ -34,6 +34,7 @@ from app.rag.base import (
     RetrievalQuery,
     SelectionCheck,
 )
+from app.rag.wardrobe_rag_engine import WardrobeRagEngine
 from app.schemas import (
     CATEGORY_LABELS_RU,
     CATEGORY_ORDER,
@@ -58,6 +59,8 @@ from app.services.editing import (
 )
 from app.services.followup import FollowUp, classify_followup, followup_in_dialogue, mentioned_garments
 from app.services.llm.base import LLMClient, LLMError, last_llm_use, record_llm_use
+from app.services.photo_recognition import SNEAKER_TITLE, InvalidPhoto, UnsupportedPhoto, decode_query_image
+from app.services.photo_vision import PhotoVision
 from app.services.prompts import PromptContext, build_conversation_messages, build_messages, build_repair_messages
 from app.services.scoring import MATCH_SCORE_METHOD, match_score
 from app.services.styling import styling_comment
@@ -213,6 +216,40 @@ class StylistService:
     async def get_wardrobe(self, user_id: str) -> list[WardrobeItem]:
         return await asyncio.to_thread(self._engine.get_items, user_id)
 
+    async def similar_photo(
+        self, user_id: str, image: Any, vision: PhotoVision | None, *, allowed_ids: set[str] | None = None,
+    ) -> list[dict[str, str | float]]:
+        engine = self._engine
+        if not isinstance(engine, WardrobeRagEngine):
+            raise RagEngineError("Поиск по фото недоступен: нужен движок wardrobe_rag.")
+        vector, category, sneakers = await asyncio.to_thread(engine.photo_search_signature, image)
+        if category is UnsupportedPhoto.ONE_PIECE:
+            return []
+        if category is None and vision is not None:
+            suggestion = await vision.suggest(image, require_title=False)
+            if suggestion is not None:
+                category = suggestion.category
+                sneakers = category == "shoes" and bool(SNEAKER_TITLE.search(suggestion.title or ""))
+        if category is None:
+            return []
+        return await asyncio.to_thread(
+            engine.rank_photo, user_id, vector, category, sneakers=sneakers, allowed_ids=allowed_ids,
+        )
+
+    async def _recommend_photo(self, request: RecommendRequest, vision: PhotoVision | None) -> RecommendResponse:
+        try:
+            image = await asyncio.to_thread(decode_query_image, request.query_image or "")
+        except InvalidPhoto as exc:
+            return RecommendResponse(text=str(exc), source="rules")
+        user_id, items, _ = await self.load_wardrobe(request, {}, [])
+        hits = await self.similar_photo(user_id, image, vision, allowed_ids={item.id for item in items})
+        return RecommendResponse(
+            text=("Нашла похожие вещи в вашем гардеробе." if hits else
+                  "Не нашла похожих вещей. Попробуйте загрузить отдельное фото одежды или обуви."),
+            referenced_item_ids=[str(hit["id"]) for hit in hits],
+            source="rules", meta=self._meta(),
+        )
+
     # --- рекомендация -------------------------------------------------------------
 
     def _detailed_selection(self, query: str) -> bool:
@@ -267,7 +304,9 @@ class StylistService:
         expected = self._offer_token(request.user_id or DEMO_USER_ID, query, offer)
         return offer.token is not None and hmac.compare_digest(offer.token, expected)
 
-    async def recommend(self, request: RecommendRequest) -> RecommendResponse:
+    async def recommend(self, request: RecommendRequest, *, vision: PhotoVision | None = None) -> RecommendResponse:
+        if request.query_image is not None:
+            return await self._recommend_photo(request, vision)
         prior_request, accepted = _last_outfit_request(request), self._accepted_alternative(request)
         prepared = await self._prepare(request, prior_request, accepted)
         if isinstance(prepared, RecommendResponse):
@@ -282,8 +321,16 @@ class StylistService:
         generation = await self._generate(prepared)
         return self._build_response(prepared, generation)
 
-    async def recommend_stream(self, request: RecommendRequest) -> AsyncIterator[StreamEvent]:
+    async def recommend_stream(
+        self, request: RecommendRequest, *, vision: PhotoVision | None = None,
+    ) -> AsyncIterator[StreamEvent]:
         """Диалог: status → delta* → result. Для подбора добавляется диагностика поиска."""
+        if request.query_image is not None:
+            yield "status", {"stage": "retrieval"}
+            response = await self._recommend_photo(request, vision)
+            yield "delta", {"text": response.text}
+            yield "result", _dump(response)
+            return
         prior_request, accepted = _last_outfit_request(request), self._accepted_alternative(request)
         model_routing = self._route_with_model(request) and not is_outfit_retry(request.query)
         follow_up = self._follow_up(request, find_last_card(request.history)) if model_routing else None

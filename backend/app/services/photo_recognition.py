@@ -1,11 +1,16 @@
 """Zero-shot suggestions for one garment using the already-loaded CLIP encoders."""
 from __future__ import annotations
 
+import base64
+import binascii
+import re
 from io import BytesIO
 from enum import Enum
 from typing import Any
 
 from app.schemas import Category, PhotoSuggestion
+
+SNEAKER_TITLE = re.compile(r"\b(?:кроссов\w*|кед\w*|sneakers?|trainers?)\b", re.IGNORECASE)
 
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_SIDE = 1600
@@ -62,6 +67,22 @@ class InvalidPhoto(ValueError):
     pass
 
 
+def decode_query_image(value: str) -> Any:
+    header, separator, encoded = value.partition(",")
+    media_type = header.removeprefix("data:").removesuffix(";base64")
+    if not separator or media_type not in PHOTO_FORMATS or header != f"data:{media_type};base64":
+        raise InvalidPhoto("Передайте фото JPEG, PNG или WebP в формате data URL.")
+    if len(encoded) > 4 * ((MAX_PHOTO_BYTES + 2) // 3):
+        raise InvalidPhoto("Размер фото не должен превышать 10 МБ.")
+    try:
+        photo = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise InvalidPhoto("Не удалось прочитать данные фотографии.") from exc
+    if len(photo) > MAX_PHOTO_BYTES:
+        raise InvalidPhoto("Размер фото не должен превышать 10 МБ.")
+    return decode_photo(photo, media_type)
+
+
 def decode_photo(photo: bytes | bytearray, media_type: str) -> Any:
     from PIL import Image, ImageOps
 
@@ -102,21 +123,27 @@ class PhotoRecognizer:
         scores = self._type_vectors @ vector
         return vector, scores, int(scores.argmax())
 
-    def search_signature(self, image: Any) -> tuple[Any, Category, bool] | None:
+    @staticmethod
+    def _is_one_piece(scores: Any, best: int) -> bool:
+        if _TYPES[best][2] != _ONE_PIECE_LABEL or scores[best] < 0.19:
+            return False
+        return scores[best] - max(score for index, score in enumerate(scores) if index != best) >= 0.018
+
+    def search_signature(self, image: Any) -> tuple[Any, Category | UnsupportedPhoto | None, bool]:
         vector, scores, best = self.classify(image)
         category, _, label = _TYPES[best]
+        if self._is_one_piece(scores, best):
+            return vector, UnsupportedPhoto.ONE_PIECE, False
         if category is None or scores[best] < 0.19:
-            return None
+            return vector, None, False
         if scores[best] - max(score for score, (slot, _, _) in zip(scores, _TYPES) if slot is None) < 0.018:
-            return None
+            return vector, None, False
         return vector, category, label == "sneakers or trainers"
 
     def suggest(self, image: Any) -> PhotoSuggestion | UnsupportedPhoto | None:
         vector, scores, best = self.classify(image)
-        if _TYPES[best][2] == _ONE_PIECE_LABEL:
-            competing = max(score for index, score in enumerate(scores) if index != best)
-            if scores[best] >= 0.19 and scores[best] - competing >= 0.018:
-                return UnsupportedPhoto.ONE_PIECE
+        if self._is_one_piece(scores, best):
+            return UnsupportedPhoto.ONE_PIECE
         category, title, label = _TYPES[best]
         competing = max(score for score, (other, _, _) in zip(scores, _TYPES) if other != category)
         # Heuristics on cosine similarity, not calibrated probabilities.
