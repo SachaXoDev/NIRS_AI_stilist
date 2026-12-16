@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from app.schemas import WardrobeItem
+from app.storage.accounts import AccountStore
 
 DEMO_USER_ID = "demo"
 _SEED_PATH = Path(__file__).resolve().parents[3] / "rag" / "data" / "wardrobe_seed.json"
@@ -47,6 +48,7 @@ class AppStore:
             """
         )
         self._conn.commit()
+        self.accounts = AccountStore(self._conn, self._lock)
 
     # --- key-value ----------------------------------------------------------------
 

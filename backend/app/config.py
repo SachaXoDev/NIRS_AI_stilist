@@ -77,6 +77,10 @@ class Settings(BaseSettings):
 
     # Хранилище и админка
     database_path: str = "data/stylist.db"
+    # Вход по пропуску. False — только для локальных прогонов и старых скриптов: тогда запрос
+    # без пропуска идёт от имени `user_id` из тела, как до появления аккаунтов.
+    auth_required: bool = True
+    demo_accounts: bool = True  # создать Елену, Дарью и администратора при первом старте
     admin_token: str = ""
     persona_prompt: str = DEFAULT_PERSONA_PROMPT
 

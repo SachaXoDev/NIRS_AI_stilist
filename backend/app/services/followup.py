@@ -155,6 +155,10 @@ def followup_in_dialogue(query: str, history: list[HistoryMessage], end: int) ->
     return None
 
 
+# «Другую обувь» с обратным порядком слов: «а обувь другую можно?».
+_OTHER_AFTER_RE = re.compile(r"\s+друг(?:ую|ие|ой|ое)\b")
+
+
 def _first_operation(text: str) -> tuple[int, str] | None:
     candidates: list[tuple[int, str]] = []
     for pattern, operation in ((_REPLACE_RE, "replace"), (_REMOVE_RE, "remove"), (_ADD_RE, "add")):
@@ -166,6 +170,10 @@ def _first_operation(text: str) -> tuple[int, str] | None:
             if not _HEEL_RE.match(rest) and any(slot_re.match(rest) for _, slot_re in _SLOT_RES):
                 candidates.append((match.start(), operation))
                 break
+    for start, _, word in _slot_mentions(text):
+        if _OTHER_AFTER_RE.match(text, start + len(word)):
+            candidates.append((start, "replace"))
+            break
     return min(candidates) if candidates else None
 
 

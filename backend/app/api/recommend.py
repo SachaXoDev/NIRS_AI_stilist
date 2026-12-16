@@ -8,9 +8,10 @@ from typing import AsyncIterator
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import get_service
+from app.api.deps import acting_user_id, get_service, optional_principal
 from app.rag.base import RagEngineError
 from app.schemas import RecommendRequest, RecommendResponse
+from app.services.auth import Principal
 from app.services.orchestrator import StylistService
 
 logger = logging.getLogger(__name__)
@@ -19,16 +20,23 @@ router = APIRouter(prefix="/api", tags=["stylist"])
 GENERIC_ERROR = "Не удалось получить ответ стилиста. Повторите запрос."
 
 
+def _as_user(payload: RecommendRequest, principal: Principal | None) -> RecommendRequest:
+    """Запрос выполняется от имени владельца пропуска; `user_id` из тела не используется."""
+    return payload.model_copy(update={"user_id": acting_user_id(principal, payload.user_id)})
+
+
 @router.post(
     "/recommend-outfit",
     response_model=RecommendResponse,
     response_model_exclude_none=True,
     summary="Подобрать образ из гардероба пользователя",
-    responses={503: {"description": "Поисковый движок не смог обработать запрос"}},
+    responses={401: {"description": "Нет действующего пропуска"}, 503: {"description": "Поисковый движок не смог обработать запрос"}},
 )
 async def recommend_outfit(
-    payload: RecommendRequest, request: Request, service: StylistService = Depends(get_service)
+    payload: RecommendRequest, request: Request, service: StylistService = Depends(get_service),
+    principal: Principal | None = Depends(optional_principal),
 ) -> RecommendResponse:
+    payload = _as_user(payload, principal)
     try:
         return await service.recommend(payload, vision=request.app.state.photo_vision)
     except RagEngineError as exc:
@@ -55,8 +63,11 @@ def _sse(event: str, data: dict) -> str:
     },
 )
 async def recommend_outfit_stream(
-    payload: RecommendRequest, request: Request, service: StylistService = Depends(get_service)
+    payload: RecommendRequest, request: Request, service: StylistService = Depends(get_service),
+    principal: Principal | None = Depends(optional_principal),
 ) -> StreamingResponse:
+    payload = _as_user(payload, principal)
+
     async def events() -> AsyncIterator[str]:
         # Заголовки ответа уже отправлены, поэтому об ошибке сообщаем событием.
         try:

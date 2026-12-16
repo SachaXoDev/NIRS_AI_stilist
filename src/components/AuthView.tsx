@@ -15,9 +15,11 @@ export function AuthView({ onSuccess, onContinueAsGuest }: AuthViewProps) {
   const [name, setName] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
 
     if (mode === 'login') {
@@ -25,7 +27,9 @@ export function AuthView({ onSuccess, onContinueAsGuest }: AuthViewProps) {
         setError('Введите адрес электронной почты');
         return;
       }
-      const res = loginUser(email, password);
+      setBusy(true);
+      const res = await loginUser(email, password);
+      setBusy(false);
       if (res.success && res.user) {
         onSuccess(res.user);
       } else {
@@ -54,7 +58,9 @@ export function AuthView({ onSuccess, onContinueAsGuest }: AuthViewProps) {
       }
 
       // Любой регистрирующийся пользователь всегда регистрируется как Клиент ('user')
-      const res = registerUser(name, email, password, 'user');
+      setBusy(true);
+      const res = await registerUser(name, email, password);
+      setBusy(false);
       if (res.success && res.user) {
         onSuccess(res.user);
       } else {
@@ -84,7 +90,7 @@ export function AuthView({ onSuccess, onContinueAsGuest }: AuthViewProps) {
         </div>
 
         {/* Regular Login / Register Form */}
-        <form onSubmit={handleSubmit} className="p-8 space-y-5">
+        <form onSubmit={(e) => { void handleSubmit(e); }} className="p-8 space-y-5">
           {error && (
             <div className="p-3 text-xs rounded-lg bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 space-y-2">
               <div>{error}</div>
@@ -180,7 +186,8 @@ export function AuthView({ onSuccess, onContinueAsGuest }: AuthViewProps) {
           <div className="pt-2">
             <button
               type="submit"
-              className="w-full py-3 px-4 bg-[#1E1B18] hover:bg-black text-white dark:bg-night-accent dark:text-night-ink dark:hover:bg-night-accent-hover text-xs uppercase tracking-[0.16em] font-medium rounded-lg transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+              disabled={busy}
+              className="disabled:opacity-60 disabled:cursor-wait w-full py-3 px-4 bg-[#1E1B18] hover:bg-black text-white dark:bg-night-accent dark:text-night-ink dark:hover:bg-night-accent-hover text-xs uppercase tracking-[0.16em] font-medium rounded-lg transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer"
             >
               <span>{mode === 'login' ? 'Войти в аккаунт' : 'Завершить регистрацию'}</span>
               <ArrowRight className="w-3.5 h-3.5" />

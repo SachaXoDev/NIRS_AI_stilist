@@ -167,7 +167,7 @@ class RecommendRequest(BaseModel):
     * `wardrobe_ids` — только id (контракт КТ-1): поиск идёт по ранее синхронизированному
       снимку пользователя, ограниченному этими id.
 
-    `user_id` — демо-идентификатор из тела запроса, а не защищённая сессия: авторизации нет.
+    `user_id` из тела не используется: пользователь берётся из пропуска (`Authorization: Bearer …`).
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -250,8 +250,9 @@ class RecommendResponse(CamelModel):
 class WardrobeSyncRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    user_id: str = Field(
-        min_length=1, max_length=200, validation_alias=AliasChoices("user_id", "userId")
+    # Не используется: пользователь берётся из пропуска. Поле осталось для старых клиентов.
+    user_id: str | None = Field(
+        default=None, max_length=200, validation_alias=AliasChoices("user_id", "userId")
     )
     items: list[WardrobeItem] = Field(max_length=500)
 
@@ -311,3 +312,64 @@ class AdminSettingsResponse(CamelModel):
     llm_model: str
     retriever: str
     editable: bool
+
+
+# --- Вход и аккаунты ------------------------------------------------------------------
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+    name: str = Field(default="", max_length=100)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=1, max_length=254)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class AuthUser(BaseModel):
+    id: str
+    name: str
+    email: str
+    role: Literal["user", "admin", "guest"]
+
+
+class AuthResponse(BaseModel):
+    token: str
+    user: AuthUser
+
+
+class MeResponse(BaseModel):
+    user: AuthUser
+
+
+class RoleUpdate(BaseModel):
+    role: Literal["user", "admin"]
+
+
+# --- Переписка и избранное --------------------------------------------------------------
+
+
+class StoredMessage(BaseModel):
+    """Сообщение диалога. Остальные поля (`suggestedOutfit`, `itemIds`, `editedOutfit`,
+    `outfitAlternative`, `canSearchWardrobe`, `chatAction`, `offerToken`, …) сохраняются как есть."""
+
+    model_config = ConfigDict(extra="allow")
+
+    sender: Literal["user", "assistant"]
+    text: str = Field(max_length=20000)
+    timestamp: str = Field(max_length=100)
+
+
+class StoredChat(BaseModel):
+    """Диалог целиком, как его хранит интерфейс. Неизвестные поля сохраняются как есть."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str | None = Field(default=None, max_length=100)
+    title: str = Field(max_length=300)
+    createdAt: str = Field(max_length=100)
+    updatedAt: str = Field(max_length=100)
+    replyLanguage: str | None = Field(default=None, max_length=20)
+    messages: list[StoredMessage] = Field(max_length=1000)

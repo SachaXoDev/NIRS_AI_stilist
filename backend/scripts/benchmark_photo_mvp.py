@@ -11,7 +11,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("photos", type=Path, help="Directory with the pilot photographs")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
-    parser.add_argument("--user-id", required=True, help="A user with an indexed wardrobe")
+    parser.add_argument("--user-id", default="", help="Only for a server started with AUTH_REQUIRED=false")
+    parser.add_argument("--email", default="elena@12storeez.com", help="Account with an indexed wardrobe")
+    parser.add_argument("--password", default="password123")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     media_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
@@ -21,9 +23,13 @@ def main() -> None:
 
     rows = []
     with httpx.Client(base_url=args.base_url, timeout=90) as client:
+        if not args.user_id:  # the server takes the user from the pass, not from user_id
+            login = client.post("/api/auth/login", json={"email": args.email, "password": args.password})
+            login.raise_for_status()
+            client.headers["Authorization"] = f"Bearer {login.json()['token']}"
         for photo in photos:
             upload = {"headers": {"Content-Type": media_types[photo.suffix.lower()]}, "content": photo.read_bytes()}
-            search = client.post("/api/wardrobe/similar", params={"user_id": args.user_id}, **upload)
+            search = client.post("/api/wardrobe/similar", params={"user_id": args.user_id} if args.user_id else None, **upload)
             search.raise_for_status()
             recognition = client.post("/api/wardrobe/recognize", **upload)
             recognition.raise_for_status()

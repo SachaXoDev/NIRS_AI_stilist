@@ -376,8 +376,11 @@ class OutfitEditor:
             text=text, referenced_item_ids=previous.item_ids,
             suggested_outfit=OutfitLook(
                 id=f"outfit-{uuid.uuid4().hex[:12]}", title=f"Образ · {label}", description=text,
-                occasion=label, items=items, stylist_reasoning="", match_score=0, confidence_tips=[],
-            ),  # История передаёт состав, но не оценку поисковой выдачи.
+                occasion=label, items=items, stylist_reasoning="", confidence_tips=[],
+                # История передаёт состав, но не выдачу поиска: вещи считаются выбранными пользователем.
+                # Ноль здесь показывался в сохранённых образах как «Совместимость кроя: 0%».
+                match_score=match_score(items, _edited_as_outcome(items, previous.item_ids, ())),
+            ),
             **reply._common("rules", 0, ""),
         )
 
@@ -789,7 +792,7 @@ class _Reply:
             occasion=self.analysis.occasion_label,
             items=items,
             stylist_reasoning="",
-            match_score=match_score(items, _edited_as_outcome(items, edit, ranked)),
+            match_score=match_score(items, _edited_as_outcome(items, edit.kept_item_ids, ranked)),
             confidence_tips=[],
         )
         return RecommendResponse(
@@ -941,12 +944,12 @@ def _slot_as_outcome(outcome: SlotOutcome, engine: str) -> RetrievalOutcome:
 
 
 def _edited_as_outcome(
-    items: list[WardrobeItem], edit: OutfitEdit, ranked: tuple[SlotOutcome, ...]
+    items: list[WardrobeItem], kept_ids: list[str], ranked: tuple[SlotOutcome, ...]
 ) -> RetrievalOutcome:
     """Для matchScore: оставленные вещи выбрал пользователь, новая вещь оценивается по её выдаче."""
     by_slot: dict[str, list[SlotCandidate]] = {}
     for item in items:
-        if item.id in edit.kept_item_ids:
+        if item.id in kept_ids:
             by_slot.setdefault(item.category, []).append(SlotCandidate(item=item, score=1.0, anchored=True))
     for outcome in ranked:
         by_slot.setdefault(outcome.slot, []).extend(outcome.candidates)

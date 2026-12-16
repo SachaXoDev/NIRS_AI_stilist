@@ -6,7 +6,11 @@ import capsuleExtra from '../rag/data/wardrobe_capsule_extra.json';
 import { INITIAL_CHAT_THREADS } from './data/initialChats';
 import { askStylist, StylistError } from './services/stylistApi';
 import { fetchBaseCapsule, fetchServerWardrobe, MAX_WARDROBE_ITEMS, syncServerWardrobe } from './services/wardrobeApi';
-import { getCurrentUser, logoutUser } from './services/authService';
+import { getCurrentUser, logoutUser, restoreSession, startGuestSession } from './services/authService';
+import { getSessionToken, onSessionExpired } from './services/session';
+import {
+  deleteServerChat, fetchServerChats, fetchServerSavedOutfits, saveServerChat, saveServerSavedOutfits,
+} from './services/chatStorageApi';
 import { WardrobeSidebar } from './components/WardrobeSidebar';
 import { ChatListSidebar } from './components/ChatListSidebar';
 import { ChatArea } from './components/ChatArea';
@@ -24,6 +28,10 @@ const BASE_CAPSULE: WardrobeItem[] = [...INITIAL_WARDROBE, ...(capsuleExtra as W
 const WARDROBE_STORAGE_PREFIX = 'closet_wardrobe_user_';
 const THREADS_STORAGE_PREFIX = 'closet_threads_user_';
 const SAVED_OUTFITS_PREFIX = 'closet_saved_outfits_user_';
+// Отметка «переписка и избранное этого аккаунта уже перенесены на сервер». Пока её нет,
+// пустой ответ сервера значит «ещё не переносили», и локальные данные уходят на сервер;
+// после — сервер главный, даже когда он пуст (диалоги удалены с другого устройства).
+const SERVER_DATA_PREFIX = 'closet_server_data_v1_';
 
 function getUserSavedOutfitsKey(userId?: string | null): string {
   return `${SAVED_OUTFITS_PREFIX}${userId || 'anonymous'}`;
@@ -284,6 +292,11 @@ function MainApp() {
 
   // При смене пользователя (логин/логаут/регистрация) загружаем именно его персональные данные
   const serverSyncReady = useRef(false);
+  // Что уже лежит на сервере: по диалогу — его JSON, для избранного — JSON всего списка.
+  // null — сервер ещё не ответил: отправлять свою копию нельзя, она могла бы затереть серверную.
+  const chatsBaseline = useRef<Map<string, string> | null>(null);
+  const savedBaseline = useRef<string | null>(null);
+  const [syncEpoch, setSyncEpoch] = useState(0);
   useEffect(() => {
     if (!currentUser) return;
     const userWardrobe = loadUserWardrobe(currentUser);
@@ -300,14 +313,35 @@ function MainApp() {
     // стёр бы серверный. Гость на сервере не хранится — он живёт только в сессии.
     const userId = currentUser.id;
     serverSyncReady.current = false;
+    chatsBaseline.current = null;
+    savedBaseline.current = null;
     if (userId.startsWith('guest-')) {
       serverSyncReady.current = true;
       return;
     }
     let cancelled = false;
     void (async () => {
-      const serverWardrobe = await fetchServerWardrobe(userId);
+      const [serverWardrobe, serverChats, serverSaved] = await Promise.all([
+        fetchServerWardrobe(), fetchServerChats(), fetchServerSavedOutfits(),
+      ]);
       if (cancelled) return;
+      // Переписка и избранное: сервер главный, как только на нём что-то есть или перенос уже был.
+      // null — сервер недоступен: работаем с копией из браузера и ничего не отправляем.
+      const migrated = localStorage.getItem(`${SERVER_DATA_PREFIX}${userId}`) === '1';
+      if (serverChats !== null) {
+        if (serverChats.length > 0 || migrated) {
+          const next = serverChats.length > 0 ? serverChats : [createDefaultThreadForUser(currentUser.name)];
+          setThreads(next);
+          setActiveThreadId(next[0].id);
+        }
+        chatsBaseline.current = new Map(serverChats.map((thread) => [thread.id, JSON.stringify(thread)]));
+      }
+      if (serverSaved !== null) {
+        if (serverSaved.length > 0 || migrated) setSavedOutfits(serverSaved);
+        savedBaseline.current = JSON.stringify(serverSaved);
+      }
+      if (serverChats?.length || serverSaved?.length) localStorage.setItem(`${SERVER_DATA_PREFIX}${userId}`, '1');
+      setSyncEpoch((epoch) => epoch + 1);
       // null — сервер недоступен: остаёмся на локальном снимке, он уйдёт при следующей правке.
       if (serverWardrobe !== null) {
         // Сервер отвечает за совпадающие id, а вещи, которые есть только в этом браузере,
@@ -315,7 +349,7 @@ function MainApp() {
         const known = new Set(serverWardrobe.map((item) => item.id));
         const merged = [...serverWardrobe, ...userWardrobe.filter((item) => !known.has(item.id))];
         setWardrobe(merged);
-        if (merged.length !== serverWardrobe.length) void syncServerWardrobe(userId, merged);
+        if (merged.length !== serverWardrobe.length) void syncServerWardrobe(merged);
       }
       serverSyncReady.current = true;
     })();
@@ -350,10 +384,53 @@ function MainApp() {
   // Тот же снимок уходит на сервер: поиск и карточки работают по нему. Правки идут пачкой.
   useEffect(() => {
     if (!currentUser || currentUser.id.startsWith('guest-') || !serverSyncReady.current) return;
-    const userId = currentUser.id;
-    const timer = setTimeout(() => { void syncServerWardrobe(userId, wardrobe); }, 800);
+    const timer = setTimeout(() => { void syncServerWardrobe(wardrobe); }, 800);
     return () => clearTimeout(timer);
   }, [wardrobe, currentUser]);
+
+  // Переписка и избранное уходят на сервер: изменённые диалоги — целиком, удалённые — удаляются.
+  const latest = useRef({ threads, savedOutfits });
+  useEffect(() => { latest.current = { threads, savedOutfits }; }, [threads, savedOutfits]);
+  const pushToServer = useRef(async (): Promise<void> => undefined);
+  useEffect(() => {
+    pushToServer.current = async () => {
+      const token = getSessionToken();
+      const chats = chatsBaseline.current;
+      if (!currentUser || currentUser.id.startsWith('guest-') || !token) return;
+      // Пропуск сменился (выход, другой аккаунт) — прекращаем: чужое в новый аккаунт не пишем.
+      const sameSession = () => getSessionToken() === token;
+      let complete = chats !== null && savedBaseline.current !== null;
+      if (chats) {
+        // Сервер отдаёт сначала сохранённые последними, поэтому верхний диалог сохраняем последним.
+        for (const thread of [...latest.current.threads].reverse()) {
+          const encoded = JSON.stringify(thread);
+          if (chats.get(thread.id) === encoded) continue;
+          if (!sameSession()) return;
+          if (await saveServerChat(thread)) chats.set(thread.id, encoded);
+          else complete = false;
+        }
+        const kept = new Set(latest.current.threads.map((thread) => thread.id));
+        for (const id of [...chats.keys()].filter((known) => !kept.has(known))) {
+          if (!sameSession()) return;
+          if (await deleteServerChat(id)) chats.delete(id);
+          else complete = false;
+        }
+      }
+      if (savedBaseline.current !== null) {
+        const encoded = JSON.stringify(latest.current.savedOutfits);
+        if (savedBaseline.current !== encoded) {
+          if (!sameSession()) return;
+          if (await saveServerSavedOutfits(latest.current.savedOutfits)) savedBaseline.current = encoded;
+          else complete = false;
+        }
+      }
+      if (complete && sameSession()) localStorage.setItem(`${SERVER_DATA_PREFIX}${currentUser.id}`, '1');
+    };
+  }, [currentUser]);
+  useEffect(() => {
+    const timer = setTimeout(() => { void pushToServer.current(); }, 400);
+    return () => clearTimeout(timer);
+  }, [threads, savedOutfits, currentUser, syncEpoch]);
 
   // Сохраняем диалоги в ключ пользователя (кроме гостя — гость живет только в памяти сессии)
   useEffect(() => {
@@ -517,7 +594,6 @@ function MainApp() {
 
     try {
       const response = await askStylist(turn.stylistQuery ?? turn.text, wardrobe, context, {
-        userId: currentUser?.id,
         signal: controller.signal,
         replyLanguage: isReplyLanguage(replyLanguage) ? replyLanguage : undefined,
         chatAction: turn.chatAction,
@@ -704,11 +780,31 @@ function MainApp() {
       setThreads([]);
     }
 
-    logoutUser();
+    // Последние правки переписки успевают уйти на сервер до того, как пропуск будет отозван.
+    void pushToServer.current().finally(() => { void logoutUser(); });
     setCurrentUser(null);
     setCurrentScreen('auth');
     setIsGuestExitModalOpen(false);
   };
+
+  // Пропуск перестал действовать (истёк, отозван, сервер его не знает) — возвращаем на вход.
+  const endSession = useRef(() => undefined as void);
+  useEffect(() => {
+    endSession.current = () => {
+      cancelRequests();
+      void logoutUser();
+      setCurrentUser(null);
+      setCurrentScreen('auth');
+      setIsGuestExitModalOpen(false);
+    };
+  });
+  useEffect(() => {
+    const unsubscribe = onSessionExpired(() => endSession.current());
+    if (getCurrentUser()) {
+      void restoreSession().then((user) => { if (user === null) endSession.current(); });
+    }
+    return unsubscribe;
+  }, []);
 
   // Когда гость нажимает "Зарегистрироваться и сохранить всё" в модалке выхода
   const handleGuestConvertedToUser = (registeredUser: UserAccount) => {
@@ -751,16 +847,11 @@ function MainApp() {
               }
             }}
             onContinueAsGuest={() => {
-              const guestUser: UserAccount = {
-                id: `guest-${Date.now()}`,
-                name: 'Гость',
-                email: 'guest@12storeez.com',
-                role: 'user',
-                vipStatus: 'Гостевой режим',
-                createdAt: 'Только что',
-              };
-              setCurrentUser(guestUser);
-              setCurrentScreen('atelier');
+              // Номер и пропуск гостя выдаёт сервер; без сервера гость живёт только в браузере.
+              void startGuestSession().then((guestUser) => {
+                setCurrentUser(guestUser);
+                setCurrentScreen('atelier');
+              });
             }}
           />
         )}

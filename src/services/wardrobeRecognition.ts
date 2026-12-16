@@ -1,5 +1,5 @@
 import type { ClothingCategory, WardrobeRecognitionResponse } from '../types';
-import { BACKEND_URL } from './backendConfig';
+import { apiFetch } from './session';
 import { cleanMaterialDetails } from './materialDetails';
 import { isClothingSeason } from './wardrobeSeason';
 
@@ -77,7 +77,7 @@ export async function recognizeWardrobePhoto(upload: Blob, signal: AbortSignal, 
   const timeout = AbortSignal.timeout(60_000);
   let response: Response;
   try {
-    response = await fetch(`${BACKEND_URL}/api/wardrobe/recognize${labelOnly ? '?label_only=true' : ''}`, {
+    response = await apiFetch(`/api/wardrobe/recognize${labelOnly ? '?label_only=true' : ''}`, {
       method: 'POST',
       headers: { 'Content-Type': 'image/jpeg' },
       body: upload,

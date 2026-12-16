@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import httpx
 
-from defense_smoke import BEACH_QUERY, OFFICE_QUERY, SmokeFailure, request_json, require
+from defense_smoke import BEACH_QUERY, OFFICE_QUERY, SmokeFailure, request_json, require, sign_in, sign_out
 
 OFFICE_CARD = ["item-1", "item-4", "item-42"]  # shirt, palazzo trousers, block-heel pumps
 BEACH_CARD = ["item-18", "item-27", "item-39"]
@@ -122,6 +122,7 @@ def main() -> int:
     started = perf_counter()
     try:
         with httpx.Client(base_url=args.base_url, timeout=args.timeout) as client:
+            sign_in(client, user_id)
             health, _ = request_json(client, "GET", "/health")
             llm, retrieval = health.get("llm", {}), health.get("retrieval", {})
             print(f"[health] llm={llm.get('provider')}/{llm.get('model')} retriever={retrieval.get('engine')}", flush=True)
@@ -134,6 +135,7 @@ def main() -> int:
                 run(Session(client, user_id, capsule, args.allow_mock))
             finally:
                 request_json(client, "POST", "/api/wardrobe/sync", json={"user_id": user_id, "items": []})
+                sign_out(client)
     except (SmokeFailure, httpx.InvalidURL) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

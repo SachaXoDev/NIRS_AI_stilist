@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { UserAccount, UserRole, WardrobeItem } from '../types';
-import { getUsers, updateUserRole } from '../services/authService';
+import { fetchUsers, updateUserRole } from '../services/authService';
 import { USE_REAL_BACKEND } from '../services/backendConfig';
 import { fetchAdminSettings } from '../services/adminApi';
 import type { AdminSettings } from '../services/adminApi';
@@ -32,7 +32,8 @@ export function AdminPanel({
   threadsCount,
   onLogout,
 }: AdminPanelProps) {
-  const [users, setUsers] = useState<UserAccount[]>(() => getUsers());
+  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [usersError, setUsersError] = useState('');
   const [config, setConfig] = useState<AdminSettings>();
   const [configError, setConfigError] = useState('');
   const [configVersion, setConfigVersion] = useState(0);
@@ -53,10 +54,24 @@ export function AdminPanel({
     return () => { controller.abort(); };
   }, [configVersion]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void fetchUsers()
+      .then((loaded) => { if (!cancelled) setUsers(loaded); })
+      .catch((error: unknown) => {
+        if (!cancelled) setUsersError(error instanceof Error ? error.message : 'Не удалось загрузить пользователей.');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   const handleRoleToggle = (userId: string, currentRole: UserRole) => {
     const nextRole: UserRole = currentRole === 'admin' ? 'user' : 'admin';
-    const updated = updateUserRole(userId, nextRole);
-    setUsers(updated);
+    setUsersError('');
+    void updateUserRole(userId, nextRole)
+      .then((updated) => setUsers((prev) => prev.map((user) => user.id === updated.id ? updated : user)))
+      .catch((error: unknown) => {
+        setUsersError(error instanceof Error ? error.message : 'Не удалось изменить роль.');
+      });
   };
 
   const reloadConfig = () => {
@@ -289,7 +304,7 @@ export function AdminPanel({
                 </div>
 
                 <div className="mt-4 p-3 rounded-lg bg-[#FAF8F5] dark:bg-night-field border border-[#E5DFD5] dark:border-night-divider text-[11px] text-[#6E665A] dark:text-night-muted">
-                  Роли клиентов хранятся локально. Серверные настройки защищены отдельным токеном куратора.
+                  Аккаунты и роли хранятся на сервере. Настройки подбора защищены отдельным токеном куратора.
                 </div>
               </div>
             </div>
@@ -304,6 +319,7 @@ export function AdminPanel({
                 Пользователи и уровни доступа (RBAC)
               </h2>
               <p className="text-xs text-[#6F675C] dark:text-night-muted">
+                {usersError && <span role="alert" className="block text-red-700 dark:text-red-400">{usersError}</span>}
                 Разграничение прав: переключение ролей Пользователь ↔ Администратор в 1 клик.
               </p>
             </div>

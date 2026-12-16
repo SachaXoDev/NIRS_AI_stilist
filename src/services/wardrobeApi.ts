@@ -1,5 +1,6 @@
 import type { WardrobeItem } from '../types';
-import { BACKEND_URL, USE_REAL_BACKEND } from './backendConfig';
+import { USE_REAL_BACKEND } from './backendConfig';
+import { apiFetch } from './session';
 
 /**
  * Гардероб на сервере: снимок вещей синхронизируется полностью, а не по одной вещи.
@@ -25,12 +26,11 @@ async function readItems(response: Response): Promise<WardrobeItem[] | null> {
 }
 
 /** Снимок гардероба пользователя на сервере; null — сервер недоступен или ответа нет. */
-export async function fetchServerWardrobe(userId: string): Promise<WardrobeItem[] | null> {
+export async function fetchServerWardrobe(): Promise<WardrobeItem[] | null> {
   if (!USE_REAL_BACKEND) return null;
   try {
-    const response = await fetch(`${BACKEND_URL}/api/wardrobe?user_id=${encodeURIComponent(userId)}`, {
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
+    // Чей гардероб отдать, сервер определяет по пропуску.
+    const response = await apiFetch('/api/wardrobe', { signal: AbortSignal.timeout(TIMEOUT_MS) });
     return await readItems(response);
   } catch {
     return null;
@@ -38,14 +38,14 @@ export async function fetchServerWardrobe(userId: string): Promise<WardrobeItem[
 }
 
 /** Заменить серверный снимок гардероба. false — синхронизация не удалась. */
-export async function syncServerWardrobe(userId: string, items: WardrobeItem[]): Promise<boolean> {
+export async function syncServerWardrobe(items: WardrobeItem[]): Promise<boolean> {
   if (!USE_REAL_BACKEND) return false;
   try {
-    const response = await fetch(`${BACKEND_URL}/api/wardrobe/sync`, {
+    const response = await apiFetch('/api/wardrobe/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(TIMEOUT_MS),
-      body: JSON.stringify({ user_id: userId, items }),
+      body: JSON.stringify({ items }),
     });
     return response.ok;
   } catch {
@@ -57,7 +57,7 @@ export async function syncServerWardrobe(userId: string, items: WardrobeItem[]):
 export async function fetchBaseCapsule(): Promise<WardrobeItem[] | null> {
   if (!USE_REAL_BACKEND) return null;
   try {
-    const response = await fetch(`${BACKEND_URL}/api/wardrobe/base-capsule`, {
+    const response = await apiFetch('/api/wardrobe/base-capsule', {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     return await readItems(response);

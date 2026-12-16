@@ -25,11 +25,13 @@ export function GuestExitModal({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleRegister = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
 
     if (!name.trim()) {
@@ -49,7 +51,9 @@ export function GuestExitModal({
       return;
     }
 
-    const res = registerUser(name, email, password, 'user');
+    setBusy(true);
+    const res = await registerUser(name, email, password);
+    setBusy(false);
     if (res.success && res.user) {
       onRegisterSuccess(res.user);
     } else {
@@ -109,7 +113,7 @@ export function GuestExitModal({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleRegister}>
+          <form onSubmit={(e) => { void handleRegister(e); }}>
             <div className="text-[10px] uppercase tracking-[0.22em] text-[#8A8175] dark:text-night-muted mb-3">
               12 STOREEZ • Новый профиль
             </div>
@@ -203,7 +207,8 @@ export function GuestExitModal({
             <div className="space-y-2.5">
               <button
                 type="submit"
-                className="w-full py-3 px-4 bg-[#1E1B18] hover:bg-[#322E2A] dark:bg-night-accent dark:hover:bg-night-accent-hover text-[#F7F5F0] dark:text-night-ink text-xs uppercase tracking-[0.16em] font-normal transition-colors cursor-pointer flex items-center justify-center gap-2"
+                disabled={busy}
+                className="disabled:opacity-60 disabled:cursor-wait w-full py-3 px-4 bg-[#1E1B18] hover:bg-[#322E2A] dark:bg-night-accent dark:hover:bg-night-accent-hover text-[#F7F5F0] dark:text-night-ink text-xs uppercase tracking-[0.16em] font-normal transition-colors cursor-pointer flex items-center justify-center gap-2"
               >
                 <span>Завершить регистрацию</span>
                 <ArrowRight className="w-3.5 h-3.5" />
