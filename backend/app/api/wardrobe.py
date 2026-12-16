@@ -1,6 +1,7 @@
 """Гардероб на сервере: синхронизация полным снимком (контракт `rag/INTEGRATION.md`).
 
-`user_id` приходит от клиента — это демо-идентификатор, а не защищённая сессия.
+Все запросы требуют пропуск. Чей гардероб читать и менять, определяет пропуск, а не `user_id`
+из запроса; сохранённого гардероба у гостя нет.
 """
 from __future__ import annotations
 
@@ -10,18 +11,19 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_service
+from app.api.deps import acting_user_id, get_service, optional_principal, storage_user_id
 from app.rag.base import RagEngineError
 from app.services.photo_recognition import UnsupportedPhoto
 from app.schemas import PhotoRecognitionResponse, WardrobeItem, WardrobeResponse, WardrobeSyncRequest
 from app.services.label_ocr import read_text
+from app.services.auth import Principal
 from app.services.orchestrator import StylistService
 from app.services.photo_recognition import MAX_PHOTO_BYTES, PHOTO_FORMATS, InvalidPhoto, decode_photo
 from app.services.product_text import suggest_from_text
 from app.storage.app_store import load_base_capsule
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/wardrobe", tags=["wardrobe"])
+router = APIRouter(prefix="/api/wardrobe", tags=["wardrobe"], dependencies=[Depends(optional_principal)])
 
 
 @router.post(
@@ -33,12 +35,14 @@ router = APIRouter(prefix="/api/wardrobe", tags=["wardrobe"])
     ),
 )
 async def sync_wardrobe(
-    payload: WardrobeSyncRequest, service: StylistService = Depends(get_service)
+    payload: WardrobeSyncRequest, service: StylistService = Depends(get_service),
+    principal: Principal | None = Depends(optional_principal),
 ) -> dict[str, Any]:
     """Повторный снимок идемпотентен; отсутствующие в нём вещи удаляются из индекса;
     пустой массив очищает гардероб только этого пользователя."""
+    user_id = storage_user_id(principal, payload.user_id)
     try:
-        return await service.sync_wardrobe(payload.user_id, payload.items)
+        return await service.sync_wardrobe(user_id, payload.items)
     except RagEngineError as exc:
         logger.warning("Wardrobe sync failed: %s", exc)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -46,9 +50,11 @@ async def sync_wardrobe(
 
 @router.get("", response_model=WardrobeResponse, summary="Текущий снимок гардероба на сервере")
 async def get_wardrobe(
-    user_id: str = Query(min_length=1, max_length=200),
+    user_id: str | None = Query(default=None, max_length=200, description="Не используется: берётся из пропуска"),
     service: StylistService = Depends(get_service),
+    principal: Principal | None = Depends(optional_principal),
 ) -> WardrobeResponse:
+    user_id = storage_user_id(principal, user_id)
     return WardrobeResponse(user_id=user_id, items=await service.get_wardrobe(user_id))
 
 
@@ -71,9 +77,12 @@ async def _uploaded_photo(request: Request) -> Any:
 
 @router.post("/similar", response_model=list[str], summary="Найти похожие вещи по фотографии")
 async def similar_photo(
-    request: Request, user_id: str = Query(min_length=1, max_length=200),
+    request: Request,
+    user_id: str | None = Query(default=None, max_length=200, description="Не используется: берётся из пропуска"),
     service: StylistService = Depends(get_service),
+    principal: Principal | None = Depends(optional_principal),
 ) -> list[str]:
+    user_id = acting_user_id(principal, user_id)
     try:
         image = await _uploaded_photo(request)
         hits = await service.similar_photo(user_id, image, request.app.state.photo_vision)

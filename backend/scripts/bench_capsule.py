@@ -24,7 +24,7 @@ from uuid import uuid4
 
 import httpx
 
-from defense_smoke import OFFICE_QUERY, SmokeFailure, request_json, require
+from defense_smoke import OFFICE_QUERY, SmokeFailure, request_json, require, sign_in, sign_out
 
 MODES = ("first", "repeat", "edited")
 
@@ -115,7 +115,11 @@ def main() -> int:
     started = perf_counter()
     try:
         with httpx.Client(base_url=args.base_url, timeout=args.timeout) as client:
-            report = run(client, user_id, max(1, args.repeats))
+            sign_in(client, user_id)
+            try:
+                report = run(client, user_id, max(1, args.repeats))
+            finally:
+                sign_out(client)
     except (SmokeFailure, httpx.InvalidURL) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

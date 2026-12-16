@@ -48,12 +48,18 @@ py -3.12 -m venv .venv
 Проверка: <http://localhost:8000/health>, интерактивная документация — <http://localhost:8000/docs>.
 
 ```bash
+TOKEN=$(curl -s -X POST http://localhost:8000/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email": "elena@12storeez.com", "password": "password123"}' \
+  | python3 -c "import json, sys; print(json.load(sys.stdin)['token'])")
 curl -s -X POST http://localhost:8000/api/recommend-outfit \
-  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"query": "Москва: +6°C, ветрено, деловая встреча"}'
 ```
 
-На чистом сервере запрос с одним `query` использует гардероб `demo` из 50 вещей.
+Запросы гардероба и чата требуют пропуск: его выдают `POST /api/auth/login`, `/register` и `/guest`.
+На чистом сервере создаются демо-аккаунты, а у Елены уже лежит капсула из 50 вещей.
+`AUTH_REQUIRED=false` возвращает прежний режим без входа — тогда запрос с одним `query` использует гардероб `demo`.
+Список запросов входа, переписки и избранного: [`spec/tech/api-auth-and-storage.md`](../spec/tech/api-auth-and-storage.md).
 `SEED_WARDROBE_PATH` позволяет выбрать другую фикстуру; существующий снимок `demo` автоматически не перезаписывается.
 
 Без `pip install -e ../rag` сервер тоже запустится — на встроенном лексическом поиске `builtin-bm25`. Это запасной режим для разработки фронтенда; он помечается в `/health`, в `meta.retriever` и в `warnings` каждого ответа.
@@ -106,10 +112,14 @@ VITE_BACKEND_URL=http://localhost:8000
 
 | Метод | Путь | Назначение |
 |---|---|---|
+| `POST` | `/api/auth/register`, `/login`, `/guest`, `/logout` | Вход: выдать и отозвать пропуск |
+| `GET` / `DELETE` | `/api/auth/me` | Кто вошёл; удалить свой аккаунт |
+| `GET` / `PUT` / `DELETE` | `/api/chats`, `/api/chats/{id}` | Переписка вошедшего пользователя |
+| `GET` / `PUT` | `/api/saved-outfits` | Избранные образы |
 | `POST` | `/api/recommend-outfit` | Подобрать образ (контракт КТ-1 + добавочные поля) |
 | `POST` | `/api/recommend-outfit/stream` | То же потоком SSE |
 | `POST` | `/api/wardrobe/sync` | Заменить гардероб пользователя полным снимком, вернуть `SyncResult` |
-| `GET` | `/api/wardrobe?user_id=` | Текущий снимок гардероба на сервере |
+| `GET` | `/api/wardrobe` | Текущий снимок гардероба владельца пропуска |
 | `GET` | `/api/wardrobe/base-capsule` | Демо-капсула из 50 вещей, независимо от снимка `demo` |
 | `POST` | `/api/wardrobe/recognize` | Подсказки по фото вещи или бирки (локальные CLIP и OCR) |
 | `GET` / `PUT` | `/api/admin/settings` | Режим поиска, α, β, температура, персона стилиста |
@@ -137,7 +147,6 @@ VITE_BACKEND_URL=http://localhost:8000
   "query": "Подбери образ для деловой встречи",   // обязательно
   "wardrobe": [ /* полные WardrobeItem */ ],       // снимок гардероба: синхронизируется и используется
   "wardrobe_ids": ["item-1", "item-2"],            // или только id — поиск по уже синхронизированному снимку
-  "user_id": "user-elena",                         // по умолчанию "demo"
   "context": { "occasion": "business", "weather": "rainy", "vibe": "minimalism" },
   "history": [                                     // последние реплики диалога
     { "sender": "user", "text": "Подбери образ в офис." },
@@ -150,7 +159,7 @@ VITE_BACKEND_URL=http://localhost:8000
 }
 ```
 
-`user_id` — демо-идентификатор из тела запроса, **не защищённая сессия**: авторизации в учебном проекте нет.
+Пользователь определяется по пропуску (`Authorization: Bearer …`); `user_id` из тела игнорируется.
 
 ### Ответ
 

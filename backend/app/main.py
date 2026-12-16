@@ -6,28 +6,29 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, recommend, wardrobe
+from app.api import admin, auth, chats, recommend, wardrobe
 from app.config import Settings, get_settings
 from app.rag.base import RagEngine
 from app.rag.factory import build_engine
 from app.rag.wardrobe_rag_engine import WardrobeRagEngine
 from app.services.llm.base import LLMClient
+from app.services.auth import DEMO_OWNER_ID, AuthService
 from app.services.llm.factory import build_llm
 from app.services.orchestrator import StylistService
 from app.services.photo_vision import build_photo_vision
 from app.services.product_text import build_product_reader
 from app.storage.app_store import DEMO_USER_ID, AppStore, load_base_capsule, load_wardrobe_file
 
-API_VERSION = "0.2.0"
+API_VERSION = "0.3.0"
 logger = logging.getLogger(__name__)
 
 
-def _seed_demo_wardrobe(engine: RagEngine, settings: Settings) -> None:
+def _seed_demo_wardrobe(engine: RagEngine, settings: Settings, user_id: str = DEMO_USER_ID) -> None:
     """Демо-пользователь с базовой капсулой — чтобы запрос с одним `query` сразу работал."""
-    if engine.get_items(DEMO_USER_ID):
+    if engine.get_items(user_id):
         return
     items = load_wardrobe_file(settings.seed_wardrobe_path) if settings.seed_wardrobe_path else load_base_capsule()
-    report = engine.sync(DEMO_USER_ID, items)
+    report = engine.sync(user_id, items)
     logger.info(
         "Seeded demo wardrobe: %s items in %.0f ms (encoded %s texts, %s images)",
         report.get("indexed_count"), report.get("timings_ms", {}).get("total_ms", 0.0),
@@ -72,6 +73,12 @@ def create_app(
     )
     app.state.settings = settings
     app.state.service = service
+    app.state.accounts = store.accounts
+    app.state.auth = AuthService(store.accounts, seed_demo_accounts=settings.demo_accounts)
+    if app.state.auth.created_demo_accounts:
+        # Первый запуск: у Елены та же базовая капсула, что интерфейс показывал ей раньше.
+        # Гардероб, уже сохранённый под её номером, не трогаем.
+        _seed_demo_wardrobe(engine, settings, DEMO_OWNER_ID)
     app.state.photo_recognizer = engine.recognize_photo if isinstance(engine, WardrobeRagEngine) else None
     app.state.photo_vision = build_photo_vision(settings)
     app.state.product_reader = build_product_reader(settings)
@@ -82,6 +89,8 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.include_router(auth.router)
+    app.include_router(chats.router)
     app.include_router(recommend.router)
     app.include_router(wardrobe.router)
     app.include_router(admin.router)

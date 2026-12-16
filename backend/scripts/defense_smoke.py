@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import secrets
 import sys
 from collections import Counter
 from time import perf_counter
@@ -31,6 +32,36 @@ class SmokeFailure(Exception):
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise SmokeFailure(message)
+
+
+def sign_in(client: httpx.Client, label: str) -> None:
+    """Завести временный аккаунт проверки и добавить его пропуск ко всем запросам клиента.
+
+    Сервер берёт пользователя из пропуска, а не из `user_id` в теле. На сервере без входа
+    (старая версия) запрос вернёт 404 — тогда работаем по `user_id`, как раньше.
+    """
+    try:
+        response = client.post("/api/auth/register", json={
+            "email": f"{label}@checks.invalid", "password": secrets.token_urlsafe(16), "name": "Проверка",
+        })
+    except httpx.RequestError as exc:
+        raise SmokeFailure(f"sign-in: {exc}") from exc
+    if response.status_code == 404:
+        return
+    if response.status_code != 200:
+        raise SmokeFailure(f"sign-in: HTTP {response.status_code} {response.text[:200]}")
+    client.headers["Authorization"] = f"Bearer {response.json()['token']}"
+
+
+def sign_out(client: httpx.Client) -> None:
+    """Удалить временный аккаунт вместе с его данными. Ошибки не мешают итогу проверки."""
+    if "Authorization" not in client.headers:
+        return
+    try:
+        client.delete("/api/auth/me")
+    except httpx.RequestError:
+        pass
+    del client.headers["Authorization"]
 
 
 def request_json(client: httpx.Client, method: str, path: str, **kwargs: Any) -> tuple[Any, float]:
@@ -252,7 +283,11 @@ def main() -> int:
     print(f"Defense smoke: {args.base_url} user_id={user_id}", flush=True)
     try:
         with httpx.Client(base_url=args.base_url, timeout=args.timeout) as client:
-            run(client, user_id, full_capsule=args.full_capsule)
+            sign_in(client, user_id)
+            try:
+                run(client, user_id, full_capsule=args.full_capsule)
+            finally:
+                sign_out(client)
     except (SmokeFailure, httpx.InvalidURL) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

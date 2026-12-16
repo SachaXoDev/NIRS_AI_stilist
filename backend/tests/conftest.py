@@ -55,6 +55,10 @@ def settings(tmp_path) -> Settings:
         seed_wardrobe_path=str(TEST_CAPSULE_PATH),
         mock_stream_delay_s=0.0,
         admin_token="",
+        # Тесты стилиста и поиска обращаются к серверу по `user_id` из тела, как до появления
+        # аккаунтов. Вход по пропуску проверяют test_auth.py и test_chats.py (`secure_client`).
+        auth_required=False,
+        demo_accounts=False,
     )
 
 
@@ -70,6 +74,25 @@ def make_client(settings):
 @pytest.fixture
 def client(make_client) -> TestClient:
     return make_client()
+
+
+@pytest.fixture
+def secure_client(make_client) -> TestClient:
+    """Сервер в рабочем режиме: вход обязателен, демо-аккаунты созданы."""
+    return make_client(auth_required=True, demo_accounts=True)
+
+
+def sign_in(client: TestClient, email: str = "elena@12storeez.com", password: str = "password123") -> dict:
+    """Войти и вернуть заголовок с пропуском."""
+    response = client.post("/api/auth/login", json={"email": email, "password": password})
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+def guest_pass(client: TestClient) -> dict:
+    response = client.post("/api/auth/guest")
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['token']}"}
 
 
 @pytest.fixture
