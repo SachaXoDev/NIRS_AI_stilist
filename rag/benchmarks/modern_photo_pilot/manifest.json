@@ -1,0 +1,174 @@
+{
+  "dataset": "ashraq/fashion-product-images-small",
+  "split": "train",
+  "photos": [
+    {
+      "file": "39716.jpg",
+      "label": "one_piece",
+      "article": "Dresses",
+      "title": "Arrow Woman Women Blue Dress",
+      "row_idx": 92,
+      "sha256": "33dd273d58fa832639fe705a6fc82ffc93211cf13540b17959810c4c35cd2f80"
+    },
+    {
+      "file": "4988.jpg",
+      "label": "one_piece",
+      "article": "Dresses",
+      "title": "Gini and Jony Girl's Vanya White Polka Dot Kidswear",
+      "row_idx": 301,
+      "sha256": "6cb5580db371f0ed78dc1b7da03678a56fdac5c9f2b48b4a660244097b7686d5"
+    },
+    {
+      "file": "10406.jpg",
+      "label": "one_piece",
+      "article": "Dresses",
+      "title": "United Colors of Benetton Women Solid Grey Dresses",
+      "row_idx": 592,
+      "sha256": "f5f28450d72b651d20880fdb8efc2ca7cd25844757c16dee149e41d4565d018f"
+    },
+    {
+      "file": "6873.jpg",
+      "label": "one_piece",
+      "article": "Dresses",
+      "title": "Forever New Women's Top Black Dress",
+      "row_idx": 766,
+      "sha256": "fce121478fbd582c8ac045fbe8a37e436579a8d298cf72990d940a2c5920fb41"
+    },
+    {
+      "file": "59897.jpg",
+      "label": "one_piece",
+      "article": "Dresses",
+      "title": "Femella Women Yellow Dress",
+      "row_idx": 862,
+      "sha256": "8ddef51b00c73b1c66d29cb319b4561d40f2df5011d6663375c51647b13ae353"
+    },
+    {
+      "file": "46285.jpg",
+      "label": "one_piece",
+      "article": "Dresses",
+      "title": "109F Women Multi Coloured Dress",
+      "row_idx": 992,
+      "sha256": "9dfd065d8edafa607ade5a694345a9eac202b928d5deee6320c2503d117d6e83"
+    },
+    {
+      "file": "3168.jpg",
+      "label": "shoes",
+      "article": "Sports Shoes",
+      "title": "Nike Men's Incinerate MSL White Blue Shoe",
+      "row_idx": 45,
+      "sha256": "8e4eb24366e8390b67411ab3eed077483a6b0eda955a4b2bea0d3c59cddeb029"
+    },
+    {
+      "file": "23882.jpg",
+      "label": "shoes",
+      "article": "Sports Shoes",
+      "title": "Fila Men Destiny Grey Sports Shoes",
+      "row_idx": 106,
+      "sha256": "4160ecc2b6d4acf8246feefaa4ad1296c281bd28382cf1cf28d90a5541058571"
+    },
+    {
+      "file": "34835.jpg",
+      "label": "shoes",
+      "article": "Sports Shoes",
+      "title": "ADIDAS Men Blue Chill Sports Shoes",
+      "row_idx": 107,
+      "sha256": "eabd0a4e8e3bd25a86de58683b87fc55a51bc681fc1b0271955b2714619c9e2c"
+    },
+    {
+      "file": "39386.jpg",
+      "label": "bottoms",
+      "article": "Jeans",
+      "title": "Peter England Men Party Blue Jeans",
+      "row_idx": 1,
+      "sha256": "dcb9488337513cbbee815446a3b00a8b9646cd65a3d5afe14b9ac607063d6cc4"
+    },
+    {
+      "file": "26994.jpg",
+      "label": "bottoms",
+      "article": "Jeans",
+      "title": "Jealous 21 Women Black Jeans",
+      "row_idx": 116,
+      "sha256": "d4fbd2792858b5f5cbd2c8b7ebce2b03da779ef66bf9e5f941852e48f702c3bd"
+    },
+    {
+      "file": "40371.jpg",
+      "label": "bottoms",
+      "article": "Jeans",
+      "title": "Tokyo Talkies Women Navy Slim Fit Jeans",
+      "row_idx": 226,
+      "sha256": "07e2147cfc73c8e83f435c19f098cfb79b1843980fc1afd914ce090744a79c86"
+    },
+    {
+      "file": "47957.jpg",
+      "label": "accessories",
+      "article": "Handbags",
+      "title": "Murcia Women Blue Handbag",
+      "row_idx": 13,
+      "sha256": "ac8d1255a5125cc5f8b826b2055661e0ce13f156fa2a371a86d6cdd023862e68"
+    },
+    {
+      "file": "47359.jpg",
+      "label": "accessories",
+      "article": "Handbags",
+      "title": "Baggit Women Brown Handbag",
+      "row_idx": 19,
+      "sha256": "970fd3f59467096cf3b17842f8ec766203fff82e1a30f800ce469de43e159b44"
+    },
+    {
+      "file": "58183.jpg",
+      "label": "accessories",
+      "article": "Handbags",
+      "title": "Rocky S Women White Handbag",
+      "row_idx": 36,
+      "sha256": "576d64e21e424b215017f81d8ccde1306b1f4b7694ceb8ab3f246f15baa05937"
+    },
+    {
+      "file": "6889.jpg",
+      "label": "outerwear",
+      "article": "Jackets",
+      "title": "Forever New Women Stone Cream Jacket",
+      "row_idx": 255,
+      "sha256": "580b048c4d94b077c5aa4a7b438830ccfc64bd9419e2570e7541d74050fbb5f7"
+    },
+    {
+      "file": "6887.jpg",
+      "label": "outerwear",
+      "article": "Jackets",
+      "title": "Forever New Women Indigo Wash Blue Jacket",
+      "row_idx": 728,
+      "sha256": "59d518a80f98c34b935c44b5df9011859f3e3063d45bcde3e24e89b758e7acd8"
+    },
+    {
+      "file": "19744.jpg",
+      "label": "outerwear",
+      "article": "Jackets",
+      "title": "ADIDAS Originals Men Solid Green Jacket",
+      "row_idx": 737,
+      "sha256": "7b0ff5aa84c83fa253c3920755aee9155832eb196322a5b1828ceebcb389a9f1"
+    },
+    {
+      "file": "trench-harrods.jpg",
+      "label": "outerwear",
+      "article": "Trench coats",
+      "title": "Trench coat (harrods)",
+      "source": "https://www.harrods.com/en-gb/designers/burberry/women-clothing/coats-jackets/trench-coats",
+      "sha256": "10a8f4c6659eb0abaee642c376c77e7e6b75dbfe0a7c8c7f3fdacf970435d728"
+    },
+    {
+      "file": "trench-4forms.jpg",
+      "label": "outerwear",
+      "article": "Trench coats",
+      "title": "Trench coat (4forms)",
+      "source": "https://4forms.ru/product/dvubortnyy-trench-molochnyy",
+      "sha256": "23fd1761163e57c64ff38d74766afac31dd72f81209c6042f9b5b93a634dcefa"
+    },
+    {
+      "file": "trench-zalando.jpg",
+      "label": "outerwear",
+      "article": "Trench coats",
+      "title": "Trench coat (zalando)",
+      "source": "https://www.zalando.fr/trench-femme/_beige/",
+      "sha256": "6ca8491452ba028cf8218105ed8e595cbbeaf06846a2dc2db4da427a06028d56"
+    }
+  ]
+}

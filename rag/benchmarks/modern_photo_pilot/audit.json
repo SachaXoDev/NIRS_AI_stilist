@@ -1,0 +1,578 @@
+{
+  "wardrobe_items": 50,
+  "vision_provider": null,
+  "photos": [
+    {
+      "photo": "10406.jpg",
+      "similar_ids": [],
+      "suggestion": null,
+      "unsupported_kind": "one_piece",
+      "expected": "one_piece",
+      "actual": "one_piece",
+      "name": null,
+      "color": null,
+      "found_titles": [],
+      "found_categories": []
+    },
+    {
+      "photo": "19744.jpg",
+      "similar_ids": [
+        "item-32",
+        "item-33",
+        "item-28",
+        "item-30",
+        "item-29"
+      ],
+      "suggestion": null,
+      "message": "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную.",
+      "expected": "outerwear",
+      "actual": "refused",
+      "name": null,
+      "color": null,
+      "found_titles": [
+        "Хвойная утепленная парка с капюшоном",
+        "Горчичная мембранная куртка-дождевик",
+        "Двубортный жакет оттенка тауп",
+        "Черный бархатный жакет с шалевым воротником",
+        "Укороченная куртка из денима индиго"
+      ],
+      "found_categories": [
+        "outerwear"
+      ]
+    },
+    {
+      "photo": "23882.jpg",
+      "similar_ids": [
+        "item-37",
+        "item-36",
+        "item-7",
+        "item-35",
+        "item-42"
+      ],
+      "suggestion": {
+        "title": "Кеды или кроссовки",
+        "category": "shoes",
+        "season": null,
+        "color": "Серый",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "shoes",
+      "actual": "shoes",
+      "name": "Кеды или кроссовки",
+      "color": "Серый",
+      "found_titles": [
+        "Синие беговые кроссовки с сеткой",
+        "Кеды из небеленого канваса",
+        "Минималистичные белые кожаные кеды",
+        "Бордовые дерби на низком каблуке",
+        "Черные лодочки на устойчивом каблуке"
+      ],
+      "found_categories": [
+        "shoes"
+      ]
+    },
+    {
+      "photo": "26994.jpg",
+      "similar_ids": [
+        "item-23",
+        "item-24",
+        "item-21",
+        "item-20",
+        "item-22"
+      ],
+      "suggestion": null,
+      "message": "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную.",
+      "expected": "bottoms",
+      "actual": "refused",
+      "name": null,
+      "color": null,
+      "found_titles": [
+        "Оливковые чиносы с подворотами",
+        "Антрацитовые тренировочные легинсы",
+        "Графитовая юбка-карандаш",
+        "Темно-синие костюмные брюки со стрелками",
+        "Светло-голубые джинсы свободного кроя"
+      ],
+      "found_categories": [
+        "bottoms"
+      ]
+    },
+    {
+      "photo": "3168.jpg",
+      "similar_ids": [
+        "item-37",
+        "item-36",
+        "item-7",
+        "item-35",
+        "item-42"
+      ],
+      "suggestion": {
+        "title": "Кеды или кроссовки",
+        "category": "shoes",
+        "season": null,
+        "color": "Голубой",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "shoes",
+      "actual": "shoes",
+      "name": "Кеды или кроссовки",
+      "color": "Голубой",
+      "found_titles": [
+        "Синие беговые кроссовки с сеткой",
+        "Кеды из небеленого канваса",
+        "Минималистичные белые кожаные кеды",
+        "Бордовые дерби на низком каблуке",
+        "Черные лодочки на устойчивом каблуке"
+      ],
+      "found_categories": [
+        "shoes"
+      ]
+    },
+    {
+      "photo": "34835.jpg",
+      "similar_ids": [
+        "item-37",
+        "item-36",
+        "item-7",
+        "item-35",
+        "item-41"
+      ],
+      "suggestion": {
+        "title": "Кеды или кроссовки",
+        "category": "shoes",
+        "season": null,
+        "color": "Голубой",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "shoes",
+      "actual": "shoes",
+      "name": "Кеды или кроссовки",
+      "color": "Голубой",
+      "found_titles": [
+        "Синие беговые кроссовки с сеткой",
+        "Кеды из небеленого канваса",
+        "Минималистичные белые кожаные кеды",
+        "Бордовые дерби на низком каблуке",
+        "Шоколадные утепленные ботинки на шнуровке"
+      ],
+      "found_categories": [
+        "shoes"
+      ]
+    },
+    {
+      "photo": "39386.jpg",
+      "similar_ids": [
+        "item-23",
+        "item-22",
+        "item-20",
+        "item-21",
+        "item-24"
+      ],
+      "suggestion": {
+        "title": "Брюки или джинсы",
+        "category": "bottoms",
+        "season": null,
+        "color": "Голубой",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "bottoms",
+      "actual": "bottoms",
+      "name": "Брюки или джинсы",
+      "color": "Голубой",
+      "found_titles": [
+        "Оливковые чиносы с подворотами",
+        "Светло-голубые джинсы свободного кроя",
+        "Темно-синие костюмные брюки со стрелками",
+        "Графитовая юбка-карандаш",
+        "Антрацитовые тренировочные легинсы"
+      ],
+      "found_categories": [
+        "bottoms"
+      ]
+    },
+    {
+      "photo": "39716.jpg",
+      "similar_ids": [],
+      "suggestion": null,
+      "unsupported_kind": "one_piece",
+      "expected": "one_piece",
+      "actual": "one_piece",
+      "name": null,
+      "color": null,
+      "found_titles": [],
+      "found_categories": []
+    },
+    {
+      "photo": "40371.jpg",
+      "similar_ids": [
+        "item-23",
+        "item-20",
+        "item-24",
+        "item-21",
+        "item-22"
+      ],
+      "suggestion": {
+        "title": "Брюки или джинсы",
+        "category": "bottoms",
+        "season": null,
+        "color": "Голубой",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "bottoms",
+      "actual": "bottoms",
+      "name": "Брюки или джинсы",
+      "color": "Голубой",
+      "found_titles": [
+        "Оливковые чиносы с подворотами",
+        "Темно-синие костюмные брюки со стрелками",
+        "Антрацитовые тренировочные легинсы",
+        "Графитовая юбка-карандаш",
+        "Светло-голубые джинсы свободного кроя"
+      ],
+      "found_categories": [
+        "bottoms"
+      ]
+    },
+    {
+      "photo": "46285.jpg",
+      "similar_ids": [],
+      "suggestion": null,
+      "unsupported_kind": "one_piece",
+      "expected": "one_piece",
+      "actual": "one_piece",
+      "name": null,
+      "color": null,
+      "found_titles": [],
+      "found_categories": []
+    },
+    {
+      "photo": "47359.jpg",
+      "similar_ids": [
+        "item-44",
+        "item-48",
+        "item-43",
+        "item-9",
+        "item-49"
+      ],
+      "suggestion": {
+        "title": "Сумка",
+        "category": "accessories",
+        "season": null,
+        "color": "Коричневый",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "accessories",
+      "actual": "accessories",
+      "name": "Сумка",
+      "color": "Коричневый",
+      "found_titles": [
+        "Шалфейная сумка через плечо",
+        "Плетеная пляжная сумка с синими ручками",
+        "Коньячная каркасная сумка с клапаном",
+        "Структурированная кожаная сумка-тоут",
+        "Рыже-клетчатый шерстяной шарф"
+      ],
+      "found_categories": [
+        "accessories"
+      ]
+    },
+    {
+      "photo": "47957.jpg",
+      "similar_ids": [
+        "item-44",
+        "item-48",
+        "item-43",
+        "item-46",
+        "item-45"
+      ],
+      "suggestion": {
+        "title": "Сумка",
+        "category": "accessories",
+        "season": null,
+        "color": "Голубой",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "accessories",
+      "actual": "accessories",
+      "name": "Сумка",
+      "color": "Голубой",
+      "found_titles": [
+        "Шалфейная сумка через плечо",
+        "Плетеная пляжная сумка с синими ручками",
+        "Коньячная каркасная сумка с клапаном",
+        "Золотистые серьги-капли",
+        "Темно-синяя спортивная бейсболка"
+      ],
+      "found_categories": [
+        "accessories"
+      ]
+    },
+    {
+      "photo": "4988.jpg",
+      "similar_ids": [],
+      "suggestion": null,
+      "message": "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную.",
+      "expected": "one_piece",
+      "actual": "refused",
+      "name": null,
+      "color": null,
+      "found_titles": [],
+      "found_categories": []
+    },
+    {
+      "photo": "58183.jpg",
+      "similar_ids": [
+        "item-44",
+        "item-48",
+        "item-43",
+        "item-9",
+        "item-47"
+      ],
+      "suggestion": {
+        "title": "Сумка",
+        "category": "accessories",
+        "season": null,
+        "color": "Коричневый",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "accessories",
+      "actual": "accessories",
+      "name": "Сумка",
+      "color": "Коричневый",
+      "found_titles": [
+        "Шалфейная сумка через плечо",
+        "Плетеная пляжная сумка с синими ручками",
+        "Коньячная каркасная сумка с клапаном",
+        "Структурированная кожаная сумка-тоут",
+        "Плетеная пляжная шляпа с широкими полями"
+      ],
+      "found_categories": [
+        "accessories"
+      ]
+    },
+    {
+      "photo": "59897.jpg",
+      "similar_ids": [],
+      "suggestion": null,
+      "unsupported_kind": "one_piece",
+      "expected": "one_piece",
+      "actual": "one_piece",
+      "name": null,
+      "color": null,
+      "found_titles": [],
+      "found_categories": []
+    },
+    {
+      "photo": "6873.jpg",
+      "similar_ids": [],
+      "suggestion": null,
+      "unsupported_kind": "one_piece",
+      "expected": "one_piece",
+      "actual": "one_piece",
+      "name": null,
+      "color": null,
+      "found_titles": [],
+      "found_categories": []
+    },
+    {
+      "photo": "6887.jpg",
+      "similar_ids": [],
+      "suggestion": null,
+      "message": "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную.",
+      "expected": "outerwear",
+      "actual": "refused",
+      "name": null,
+      "color": null,
+      "found_titles": [],
+      "found_categories": []
+    },
+    {
+      "photo": "6889.jpg",
+      "similar_ids": [
+        "item-28",
+        "item-31",
+        "item-32",
+        "item-33",
+        "item-30"
+      ],
+      "suggestion": {
+        "title": "Пальто",
+        "category": "outerwear",
+        "season": null,
+        "color": "Белый",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "outerwear",
+      "actual": "outerwear",
+      "name": "Пальто",
+      "color": "Белый",
+      "found_titles": [
+        "Двубортный жакет оттенка тауп",
+        "Карамельное шерстяное пальто с поясом",
+        "Хвойная утепленная парка с капюшоном",
+        "Горчичная мембранная куртка-дождевик",
+        "Черный бархатный жакет с шалевым воротником"
+      ],
+      "found_categories": [
+        "outerwear"
+      ]
+    },
+    {
+      "photo": "trench-4forms.jpg",
+      "similar_ids": [
+        "item-28",
+        "item-6",
+        "item-31",
+        "item-32",
+        "item-29"
+      ],
+      "suggestion": {
+        "title": "Пальто",
+        "category": "outerwear",
+        "season": null,
+        "color": "Коричневый",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "outerwear",
+      "actual": "outerwear",
+      "name": "Пальто",
+      "color": "Коричневый",
+      "found_titles": [
+        "Двубортный жакет оттенка тауп",
+        "Бежевый классический тренчкот",
+        "Карамельное шерстяное пальто с поясом",
+        "Хвойная утепленная парка с капюшоном",
+        "Укороченная куртка из денима индиго"
+      ],
+      "found_categories": [
+        "outerwear"
+      ]
+    },
+    {
+      "photo": "trench-harrods.jpg",
+      "similar_ids": [
+        "item-28",
+        "item-31",
+        "item-6",
+        "item-32",
+        "item-33"
+      ],
+      "suggestion": {
+        "title": "Пальто",
+        "category": "outerwear",
+        "season": null,
+        "color": "Коричневый",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "outerwear",
+      "actual": "outerwear",
+      "name": "Пальто",
+      "color": "Коричневый",
+      "found_titles": [
+        "Двубортный жакет оттенка тауп",
+        "Карамельное шерстяное пальто с поясом",
+        "Бежевый классический тренчкот",
+        "Хвойная утепленная парка с капюшоном",
+        "Горчичная мембранная куртка-дождевик"
+      ],
+      "found_categories": [
+        "outerwear"
+      ]
+    },
+    {
+      "photo": "trench-zalando.jpg",
+      "similar_ids": [
+        "item-6",
+        "item-31",
+        "item-28",
+        "item-32",
+        "item-29"
+      ],
+      "suggestion": {
+        "title": "Пальто",
+        "category": "outerwear",
+        "season": null,
+        "color": "Бежевый",
+        "material": null,
+        "materialDetails": null,
+        "brand": null
+      },
+      "expected": "outerwear",
+      "actual": "outerwear",
+      "name": "Пальто",
+      "color": "Бежевый",
+      "found_titles": [
+        "Бежевый классический тренчкот",
+        "Карамельное шерстяное пальто с поясом",
+        "Двубортный жакет оттенка тауп",
+        "Хвойная утепленная парка с капюшоном",
+        "Укороченная куртка из денима индиго"
+      ],
+      "found_categories": [
+        "outerwear"
+      ]
+    }
+  ],
+  "stream": {
+    "3168.jpg": [
+      "item-37",
+      "item-36",
+      "item-7",
+      "item-35",
+      "item-42"
+    ],
+    "39716.jpg": [],
+    "trench-4forms.jpg": [
+      "item-28",
+      "item-6",
+      "item-31",
+      "item-32",
+      "item-29"
+    ]
+  },
+  "controls": {
+    "cat.jpg": {
+      "search": [],
+      "recognition": {
+        "suggestion": null,
+        "message": "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную."
+      }
+    },
+    "room.jpg": {
+      "search": [],
+      "recognition": {
+        "suggestion": null,
+        "message": "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную."
+      }
+    },
+    "screenshot.png": {
+      "search": [],
+      "recognition": {
+        "suggestion": null,
+        "message": "Не удалось определить тип вещи. Сделайте фото одной вещи на простом фоне или добавьте её вручную."
+      }
+    }
+  }
+}
