@@ -9,6 +9,15 @@ interface OutfitCardProps {
   onToggleSave?: (outfit: OutfitLook) => void;
 }
 
+/** Иллюстрация-заглушка, если у вещи нет собственной картинки. */
+export function itemFallbackImage(category: WardrobeItem['category']): string {
+  return category === 'bottoms' ? '/clothes/palazzo.svg'
+    : category === 'outerwear' ? '/clothes/blazer.svg'
+    : category === 'shoes' ? '/clothes/loafers.svg'
+    : category === 'accessories' ? '/clothes/tote.svg'
+    : '/clothes/shirt.svg';
+}
+
 export const OutfitCard = ({
   outfit,
   onSelectItem,
@@ -66,16 +75,7 @@ export const OutfitCard = ({
       <div className="my-4">
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
           {outfit.items.map((item) => {
-            const fallbackSvg =
-              item.category === 'bottoms'
-                ? '/clothes/palazzo.svg'
-                : item.category === 'outerwear'
-                ? '/clothes/blazer.svg'
-                : item.category === 'shoes'
-                ? '/clothes/loafers.svg'
-                : item.category === 'accessories'
-                ? '/clothes/tote.svg'
-                : '/clothes/shirt.svg';
+            const fallbackSvg = itemFallbackImage(item.category);
 
             return (
               <div

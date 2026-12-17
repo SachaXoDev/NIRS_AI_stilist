@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { isReplyLanguage, REPLY_LANGUAGE_LABELS } from '../types';
 import type { ChatAction, ChatMessage, ChatThread, WardrobeItem, OutfitLook, ReplyLanguage, StylistStage } from '../types';
-import { OutfitCard } from './OutfitCard';
+import { OutfitCard, itemFallbackImage } from './OutfitCard';
 import { Send, Menu, Paperclip } from 'lucide-react';
 import { WeatherPicker } from './WeatherPicker';
 import { getChatSuggestions } from '../services/chatSuggestions';
@@ -170,21 +170,50 @@ export const ChatArea = ({
                       : 'bg-[#FCFAF7] dark:bg-night-panel text-[#1E1B18] dark:text-night-fg font-normal border border-[#DFD9CF] dark:border-night-divider'
                   }`}
                 >
+                  {message.photoUrl && (
+                    <img
+                      src={message.photoUrl}
+                      alt="Прикреплённое фото"
+                      className="mb-3 max-h-48 w-auto object-cover border border-[#3A3632] dark:border-night-outline"
+                    />
+                  )}
                   <p className="whitespace-pre-line leading-relaxed">{message.text}</p>
 
                   {Boolean(message.similarItemIds?.length) && (
-                    <ul className="mt-2 space-y-1">
+                    <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                       {message.similarItemIds?.map((id) => {
                         const item = wardrobe.find((entry) => entry.id === id);
-                        return item && (
-                          <li key={id}>
-                            <button type="button" className="underline" onClick={() => onSelectItem(item)}>
-                              {item.title}
-                            </button>
-                          </li>
+                        if (!item) return null;
+                        const fallbackSvg = itemFallbackImage(item.category);
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => onSelectItem(item)}
+                            className="group flex flex-col bg-[#F6F4F0] dark:bg-night-panel border border-[#EBE7DF] dark:border-night-divider text-left cursor-pointer"
+                          >
+                            <div className="aspect-[3/4] w-full overflow-hidden bg-[#ECE7DE] dark:bg-night-image flex items-center justify-center p-2">
+                              <img
+                                src={item.imageUrl || fallbackSvg}
+                                alt={item.title}
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).src = fallbackSvg;
+                                }}
+                                className="h-full w-full object-contain group-hover:scale-102 transition-transform duration-300"
+                              />
+                            </div>
+                            <div className="p-2 flex flex-col">
+                              <span className="text-[11px] font-normal text-[#1E1B18] dark:text-night-fg line-clamp-1">
+                                {item.title}
+                              </span>
+                              <span className="text-[10px] text-[#7C7469] dark:text-night-muted mt-0.5">
+                                {item.color}
+                              </span>
+                            </div>
+                          </button>
                         );
                       })}
-                    </ul>
+                    </div>
                   )}
                   {/* Generated Outfit */}
                   {message.suggestedOutfit && (

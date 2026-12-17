@@ -185,6 +185,8 @@ export interface ChatMessage {
   editedOutfit?: boolean;
   referencedItemIds?: string[];
   similarItemIds?: string[];
+  /** Уменьшенная копия фото, прикреплённого к реплике пользователя. */
+  photoUrl?: string;
   outfitAlternative?: OutfitAlternative;
   canSearchWardrobe?: boolean;
   /** Кто собрал ответ и каким поиском — приходит из `source` и `meta` бэкенда. */

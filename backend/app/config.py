@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # фото уходит vision-модели провайдера. Пусто — vision-модель не используется.
     photo_vision_model: str = ""
     photo_vision_timeout_s: float = Field(default=30.0, gt=0)
+    # Разбор текста бирки: по умолчанию модель читает его только на локальном адресе (loopback).
+    # true — разрешить читать текст бирки у настроенного провайдера (он увидит текст этикетки).
+    product_reader_allow_remote: bool = False
 
     # Поиск (RAG)
     # auto         — wardrobe_rag, если пакет и модели доступны; иначе встроенный BM25 с пометкой

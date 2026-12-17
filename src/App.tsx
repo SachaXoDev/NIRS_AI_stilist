@@ -703,6 +703,8 @@ function MainApp() {
       stylistQuery,
       chatAction: action?.kind,
       offerToken,
+      // Фото остаётся в реплике: его видно в чате и после перезагрузки.
+      photoUrl: queryImage,
     };
 
     setThreads((prev) => prev.map((thread) => thread.id === currentId

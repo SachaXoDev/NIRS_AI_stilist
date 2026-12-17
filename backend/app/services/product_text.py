@@ -34,9 +34,12 @@ def build_product_reader(settings: Settings) -> OpenAICompatLLM | None:
     if settings.llm_provider != "openai":
         return None
     url = urlsplit(settings.llm_base_url)
-    if url.scheme not in {"http", "https"} or url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+    if url.scheme not in {"http", "https"}:
         return None
     if url.username or url.password or url.query or url.fragment:
+        return None
+    # Текст бирки по умолчанию не покидает машину; чтение у внешнего провайдера — только по настройке.
+    if not settings.product_reader_allow_remote and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
         return None
     return OpenAICompatLLM(
         base_url=settings.llm_base_url, api_key=settings.llm_api_key, model=settings.llm_model,

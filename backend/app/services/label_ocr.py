@@ -23,7 +23,8 @@ _BRANDS = (
 )
 _FIBERS = {
     "Хлопок": "cotton|coton|baumwolle|algodón|algodao|хлопок|хлопка|хлопковый|хлопковая|хлопковое",
-    "Шерсть": "wool|laine|wolle|lana|шерсть|шерсти|шерстяной|шерстяная|шерстяное",
+    "Шерсть": "wool|laine|wolle|lana|шерсть|шерсти|шерстяной|шерстяная|шерстяное"
+              "|merino wool|merino|меринос|мериноса|мериносовая шерсть|мериносовой шерсти",
     "Кашемир": "cashmere|кашемир|кашемира|кашемировый|кашемировая|кашемировое",
     "Лён": "linen|flax|лен|льна|льняной|льняная|льняное",
     "Шёлк": "silk|шелк|шелка|шелковый|шелковая|шелковое",
@@ -48,11 +49,17 @@ _FIBERS = {
     "Перо": "feather|feathers|plumes|перо|пера|перья|duck feather|duck feathers|goose feather|goose feathers",
     "ЭВА": "eva|ethylene vinyl acetate|этиленвинилацетат|эва",
     "Термопластичная резина": "tpr|thermoplastic rubber|термопластичная резина|терморезина",
+    "Бамбук": "bamboo|бамбук|бамбука",
+    "Конопля": "hemp|конопля|конопли",
+    "Полипропилен": "polypropylene|полипропилен|полипропилена",
+    "Ацетат": "acetate|ацетат|ацетата",
+    "Металл": "metal|металл|металла",
 }
 _FIBER_BY_WORD = {term: name for name, terms in _FIBERS.items() for term in terms.split("|")}
 _FIBER = r"\b(" + "|".join(sorted(map(re.escape, _FIBER_BY_WORD), key=len, reverse=True)) + r")\b"
 _PERCENT = r"(?<![\w.,+\-−])(\d{1,3}(?:[,.]\d{1,3})?)\s*%"
-_QUALIFIER = r"(?:органического |органический |organic |recycled |переработанного |переработанный |virgin )?"
+_QUALIFIER = (r"(?:органического |органический |organic |recycled |переработанного |переработанный |virgin "
+             r"|pure |чистый |чистая |natural |натуральный |натуральная )?")
 _SHARE = re.compile(rf"{_PERCENT}\s*{_QUALIFIER}{_FIBER}|{_QUALIFIER}{_FIBER}\s*(?:\s[-–—]\s+)?{_PERCENT}")
 _PRIMARY = (r"основн(?:ая ткань|ой материал)|(?:состав|материал) верха|внешн(?:яя ткань|ий материал)|верх"
             r"|(?:main|outer|exterior) (?:fabric|material|shell)|shell(?: fabric)?|upper(?: material)?"

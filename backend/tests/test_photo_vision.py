@@ -7,7 +7,10 @@ import httpx
 import pytest
 from PIL import Image
 
+from app.config import Settings
+from app.services.photo_recognition import UnsupportedPhoto
 from app.services.photo_vision import PhotoVision, _suggestion
+from app.services.product_text import build_product_reader
 
 PATH = "/api/wardrobe/recognize"
 
@@ -112,5 +115,34 @@ def test_category_alone_is_sufficient_for_photo_search():
     assert _suggestion(content, require_title=False).category == "shoes"
 
 
-def test_vision_cannot_report_one_piece():
-    assert _suggestion('{"unsupported_kind":"one_piece"}') is None
+def test_vision_explains_one_piece_garments_instead_of_staying_silent():
+    assert _suggestion('{"one_piece": true, "title": null, "category": null}') is UnsupportedPhoto.ONE_PIECE
+    assert _suggestion('{"unsupported_kind": "one_piece"}') is UnsupportedPhoto.ONE_PIECE
+    # Поиску по фото категория не нужна: для него цельная вещь — пустой результат.
+    assert _suggestion('{"one_piece": true}', require_title=False) is None
+
+
+def test_one_piece_flag_must_be_a_real_boolean():
+    answer = '{"one_piece": "yes", "title": "Пальто", "category": "outerwear"}'
+    suggestion = _suggestion(answer)
+    assert suggestion is not None and suggestion.title == "Пальто"
+
+
+def test_photo_endpoint_explains_one_piece_reported_by_vision(make_client):
+    client = make_client()
+    client.app.state.photo_vision = _vision(json.dumps({"one_piece": True, "title": None, "category": None}))
+    photo = BytesIO()
+    _photo().save(photo, format="PNG")
+
+    response = client.post(PATH, headers={"Content-Type": "image/png"}, content=photo.getvalue())
+
+    assert response.status_code == 200
+    assert response.json() == {"suggestion": None, "unsupported_kind": "one_piece"}
+
+
+def test_label_reader_stays_local_unless_explicitly_allowed():
+    remote = Settings(_env_file=None, llm_provider="openai", llm_base_url="https://provider.test/v1", llm_model="m")
+    assert build_product_reader(remote) is None
+    assert build_product_reader(remote.model_copy(update={"product_reader_allow_remote": True})) is not None
+    local = remote.model_copy(update={"llm_base_url": "http://127.0.0.1:11434/v1"})
+    assert build_product_reader(local) is not None
